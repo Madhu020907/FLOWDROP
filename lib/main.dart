@@ -1042,7 +1042,7 @@ class _DashboardState extends State<Dashboard> {
     for (final record in history) Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: _panel(children: [
-        ListTile(
+        Material(color: Colors.transparent, child: ListTile(
           leading: const Icon(Icons.description_outlined),
           title: Text(record.name, maxLines: 2, overflow: TextOverflow.ellipsis),
           subtitle: Text('${_formatBytes(record.size)} · ${record.sender}'),
@@ -1052,7 +1052,7 @@ class _DashboardState extends State<Dashboard> {
             IconButton(tooltip: 'Open file', onPressed: () => openHistoryFile(record), icon: const Icon(Icons.open_in_new)),
             IconButton(tooltip: 'Details', onPressed: () => showFileDetails(record), icon: const Icon(Icons.info_outline)),
           ]),
-        ),
+        )),
       ]),
     ),
   ];
