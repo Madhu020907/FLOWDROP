@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:path/path.dart' as p;
 import 'discovery.dart';
+import 'local_state.dart';
 
 const port = 53317;
 const chunkSize = 1024 * 1024;
@@ -334,12 +335,13 @@ Future<void> sendTransfer({
 
 class Receiver {
   Receiver({required this.directory, required this.progress, required this.onMessage,
-    required this.deviceName, required this.approve});
+    required this.deviceName, required this.approve, this.onReceived});
   final Directory directory;
   final Progress progress;
   final void Function(String message) onMessage;
   final String deviceName;
   final PairingApproval approve;
+  final Future<void> Function(ReceivedFile record)? onReceived;
   HttpServer? _server;
   DiscoveryResponder? _discovery;
   _Session? _pending;
@@ -514,6 +516,12 @@ class Receiver {
       if (await target.exists()) throw const FileSystemException('Destination already exists.');
       await partial.rename(target.path);
       partial = null;
+      // A history-write failure must not invalidate an already saved file.
+      try {
+        await onReceived?.call(ReceivedFile(name: original, path: target.path,
+          size: size, sender: session.prompt.deviceName, address: session.remote,
+          receivedAt: DateTime.now()));
+      } catch (_) {}
       final ack = await seal(ackKey, 0, utf8.encode('saved'));
       request.response.statusCode = 200;
       request.response.add(frameLength(ack.length));
