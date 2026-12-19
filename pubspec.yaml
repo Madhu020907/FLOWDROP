@@ -1,0 +1,18 @@
+name: flowdrop
+description: Private direct LAN sharing
+publish_to: 'none'
+version: 0.2.0+2
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  cryptography: ^2.7.0
+  file_picker: ^8.3.7
+  path_provider: ^2.1.5
+  path: ^1.9.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
