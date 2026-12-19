@@ -10,13 +10,17 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'transfer.dart';
+import 'discovery.dart';
+
+typedef DeviceScanner = Future<void> Function(void Function(NearbyDevice) onDevice);
 
 void main() => runApp(const FlowDrop());
 
 class FlowDrop extends StatefulWidget {
-  const FlowDrop({super.key, this.loadLocalSettings = true});
+  const FlowDrop({super.key, this.loadLocalSettings = true, this.deviceScanner});
   // Disabling native platform calls makes the interface easy to widget-test.
   final bool loadLocalSettings;
+  final DeviceScanner? deviceScanner;
   @override
   State<FlowDrop> createState() => _FlowDropState();
 }
@@ -99,6 +103,7 @@ class _FlowDropState extends State<FlowDrop> {
     home: Dashboard(
       onThemeToggle: _toggleTheme,
       initializeNative: widget.loadLocalSettings,
+      deviceScanner: widget.deviceScanner,
     ),
   );
 }
@@ -106,16 +111,16 @@ class _FlowDropState extends State<FlowDrop> {
 enum ShareKind { file, text }
 
 class Dashboard extends StatefulWidget {
-  const Dashboard({super.key, required this.onThemeToggle, this.initializeNative = true});
+  const Dashboard({super.key, required this.onThemeToggle, this.initializeNative = true, this.deviceScanner});
   final void Function(Brightness) onThemeToggle;
   final bool initializeNative;
+  final DeviceScanner? deviceScanner;
   @override
   State<Dashboard> createState() => _DashboardState();
 }
 
 class _DashboardState extends State<Dashboard> {
   final ip = TextEditingController();
-  final key = TextEditingController();
   final message = TextEditingController();
   final faqSearch = TextEditingController();
 
@@ -131,7 +136,13 @@ class _DashboardState extends State<Dashboard> {
   int transferred = 0, total = 0;
   DateTime? transferStarted;
   bool sending = false, starting = false, choosing = false, checking = false;
-  bool scanning = false, revealKey = false, problem = false;
+  bool scanning = false, problem = false;
+  bool deviceScanning = false, scanFinished = false, manualConnection = false;
+  final List<NearbyDevice> nearby = [];
+  NearbyDevice? selectedDevice;
+  Timer? scanDeadline;
+  int scanGeneration = 0;
+  String deviceName = 'FlowDrop device';
   int page = 0;
   String faqCategory = 'All';
   ShareKind shareKind = ShareKind.file;
@@ -139,13 +150,92 @@ class _DashboardState extends State<Dashboard> {
   bool get receiving => receiver?.running == true;
   bool get busy => receiving || sending || starting || choosing;
   bool get canSend => !busy && ip.text.trim().isNotEmpty &&
-      key.text.trim().isNotEmpty &&
+      (selectedDevice != null || manualConnection) &&
       (shareKind == ShareKind.file ? picked != null : message.text.isNotEmpty);
 
   @override
   void initState() {
     super.initState();
-    if (widget.initializeNative) initialize();
+    if (widget.initializeNative) {
+      deviceName = localDeviceName();
+      initialize();
+    }
+    if (widget.initializeNative || widget.deviceScanner != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) scanDevices(); });
+    }
+  }
+
+  void navigate(int value) {
+    setState(() => page = value);
+    if (value == 0 && (widget.initializeNative || widget.deviceScanner != null) && !busy) scanDevices();
+  }
+
+  Future<bool> ensureNetworkPermission() async {
+    if (!widget.initializeNative || !Platform.isAndroid) return true;
+    try {
+      return await const MethodChannel("flowdrop/network").invokeMethod<bool>("ensurePermission") ?? false;
+    } catch (_) { return false; }
+  }
+
+  Future<void> scanDevices() async {
+    if (deviceScanning || busy || (!widget.initializeNative && widget.deviceScanner == null)) return;
+    final generation = ++scanGeneration;
+    scanDeadline?.cancel();
+    setState(() {
+      deviceScanning = true;
+      scanFinished = false;
+      nearby.clear();
+      if (!manualConnection) {
+        selectedDevice = null;
+        ip.clear();
+      }
+    });
+    void finish() {
+      if (!mounted || generation != scanGeneration) return;
+      setState(() { deviceScanning = false; scanFinished = true; });
+    }
+    if (!await ensureNetworkPermission()) {
+      finish();
+      report('Allow local network access in Android settings and scan again.', failed: true);
+      return;
+    }
+    if (!mounted || generation != scanGeneration) return;
+    scanDeadline = Timer(const Duration(seconds: 10), finish);
+    final DeviceScanner scanner = widget.deviceScanner ?? (callback) => discoverDevices(onDevice: callback);
+    // Keep the no-device fallback on a strict 10-second UI deadline, even if
+    // an OS-level discovery query fails or is slow.
+    unawaited(Future<void>.sync(() => scanner((device) {
+      if (!mounted || generation != scanGeneration) return;
+      setState(() {
+        if (!nearby.any((existing) => existing.address == device.address)) nearby.add(device);
+      });
+    })).catchError((_) {}));
+  }
+
+  void chooseNearby(NearbyDevice device) {
+    if (busy) return;
+    setState(() {
+      selectedDevice = device;
+      manualConnection = false;
+      ip.text = device.address;
+    });
+  }
+
+  void openManualConnection() {
+    setState(() {
+      manualConnection = true;
+      selectedDevice = null;
+      ip.clear();
+    });
+  }
+
+  Future<bool> approveConnection(PairingPrompt prompt) async {
+    if (!mounted) return false;
+    return await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ConnectionApprovalDialog(prompt: prompt),
+    ) ?? false;
   }
 
   Future<void> initialize() async {
@@ -209,7 +299,7 @@ class _DashboardState extends State<Dashboard> {
         report('This source did not provide a readable file. Try another file.', failed: true);
       }
     } catch (error) { report(explain(error), failed: true); }
-    finally { if (mounted) setState(() => choosing = false); }
+    finally { if (mounted) { setState(() => choosing = false); if (picked != null && nearby.isEmpty) scanDevices(); } }
   }
 
   Future<void> pickDestination() async {
@@ -222,15 +312,19 @@ class _DashboardState extends State<Dashboard> {
 
   Future<void> send() async {
     if (!canSend) return;
+    if (!await ensureNetworkPermission()) {
+      report('Allow local network access in Android settings.', failed: true);
+      return;
+    }
+    if (!mounted || !canSend) return;
     final file = picked;
     final textMode = shareKind == ShareKind.text;
     final bytes = textMode ? Uint8List.fromList(utf8.encode(message.text)) : Uint8List(0);
     try {
-      final target = InternetAddress.tryParse(ip.text.trim());
+      final target = InternetAddress.tryParse((selectedDevice?.address ?? ip.text).trim());
       if (target == null || target.type != InternetAddressType.IPv4) {
         throw const FormatException('Enter the receiver’s IPv4 address, for example 192.168.1.12.');
       }
-      parseKey(key.text);
     } catch (error) {
       report(explain(error), failed: true);
       return;
@@ -242,7 +336,7 @@ class _DashboardState extends State<Dashboard> {
     try {
       final name = textMode ? 'message.txt' : p.basename(file!.path);
       await sendTransfer(
-        address: ip.text, pairing: key.text, name: name,
+        address: selectedDevice?.address ?? ip.text, deviceName: deviceName, approve: approveConnection, name: name,
         size: textMode ? bytes.length : await file!.length(),
         stream: textMode ? Stream.value(bytes) : file!.openRead(),
         progress: updateProgress,
@@ -260,15 +354,20 @@ class _DashboardState extends State<Dashboard> {
         await receiver!.stop();
         report('Receiver stopped.');
       } else {
+        if (!await ensureNetworkPermission()) {
+          report('Allow local network access in Android settings.', failed: true);
+          return;
+        }
         final folder = destination;
         if (folder == null) { report('Storage is not ready. Choose a save folder.', failed: true); return; }
         setState(() {
           filename = ''; transferred = total = 0; transferStarted = null;
           savedNotice = null;
         });
-        receiver = Receiver(directory: folder, progress: updateProgress, onMessage: receiverMessage);
+        receiver = Receiver(directory: folder, progress: updateProgress, onMessage: receiverMessage,
+          deviceName: deviceName, approve: approveConnection);
         await receiver!.start();
-        report('Listening. Share a local IP address and your one-time pairing key privately.');
+        report(receiver!.discoveryAvailable ? 'Visible to nearby FlowDrop devices. Approve the incoming connection.' : 'Listening by IP. Automatic discovery could not start on this device.');
       }
     } catch (error) { report(explain(error), failed: true); }
     finally { if (mounted) setState(() => starting = false); }
@@ -296,6 +395,11 @@ class _DashboardState extends State<Dashboard> {
 
   Future<void> testConnection() async {
     if (checking) return;
+    if (!await ensureNetworkPermission()) {
+      report('Allow local network access in Android settings.', failed: true);
+      return;
+    }
+    if (!mounted) return;
     final target = InternetAddress.tryParse(ip.text.trim());
     if (target == null || target.type != InternetAddressType.IPv4) {
       setState(() => probeResult = 'Enter a valid receiver IPv4 address before testing.');
@@ -319,7 +423,9 @@ class _DashboardState extends State<Dashboard> {
   @override
   void dispose() {
     receiver?.stop();
-    ip.dispose(); key.dispose(); message.dispose(); faqSearch.dispose();
+    scanDeadline?.cancel();
+    scanGeneration++;
+    ip.dispose(); message.dispose(); faqSearch.dispose();
     super.dispose();
   }
 
@@ -370,7 +476,7 @@ class _DashboardState extends State<Dashboard> {
         ),
         bottomNavigationBar: desktop ? null : NavigationBar(
           selectedIndex: page, destinations: _destinations,
-          onDestinationSelected: (value) => setState(() => page = value),
+          onDestinationSelected: navigate,
         ),
         body: SafeArea(
           top: false,
@@ -381,7 +487,7 @@ class _DashboardState extends State<Dashboard> {
                 backgroundColor: colors.surfaceContainerLow,
                 selectedIndex: page,
                 minExtendedWidth: 178,
-                onDestinationSelected: (value) => setState(() => page = value),
+                onDestinationSelected: navigate,
                 destinations: const [
                   NavigationRailDestination(icon: Icon(Icons.north_east_rounded), label: Text('Send')),
                   NavigationRailDestination(icon: Icon(Icons.south_west_rounded), label: Text('Receive')),
@@ -461,7 +567,7 @@ class _DashboardState extends State<Dashboard> {
           ButtonSegment(value: ShareKind.text, icon: Icon(Icons.notes_rounded), label: Text('Text or link')),
         ],
         selected: {shareKind},
-        onSelectionChanged: busy ? null : (values) => setState(() => shareKind = values.first),
+        onSelectionChanged: busy ? null : (values) { setState(() => shareKind = values.first); if (nearby.isEmpty) scanDevices(); },
       ),
       const SizedBox(height: 16),
       if (shareKind == ShareKind.file)
@@ -475,32 +581,7 @@ class _DashboardState extends State<Dashboard> {
         ),
     ]),
     const SizedBox(height: 14),
-    _panel(title: 'Receiver details', icon: Icons.devices_other, children: [
-      Text('Open Receive on your other device and start receiving.', style: Theme.of(context).textTheme.bodyMedium),
-      const SizedBox(height: 14),
-      TextField(
-        controller: ip, enabled: !busy, keyboardType: TextInputType.text,
-        autocorrect: false, onChanged: (_) => setState(() {}),
-        decoration: InputDecoration(
-          labelText: 'Receiver IPv4 address', hintText: '192.168.1.12',
-          prefixIcon: const Icon(Icons.lan_outlined),
-          suffixIcon: IconButton(tooltip: 'Paste IP address', onPressed: busy ? null : () => pasteValue(ip), icon: const Icon(Icons.content_paste_rounded)),
-        ),
-      ),
-      const SizedBox(height: 12),
-      TextField(
-        controller: key, enabled: !busy, obscureText: !revealKey,
-        autocorrect: false, enableSuggestions: false,
-        onChanged: (_) => setState(() {}),
-        decoration: InputDecoration(
-          labelText: 'One-time pairing key', prefixIcon: const Icon(Icons.key_outlined),
-          suffixIcon: Row(mainAxisSize: MainAxisSize.min, children: [
-            IconButton(tooltip: 'Paste pairing key', onPressed: busy ? null : () => pasteValue(key), icon: const Icon(Icons.content_paste_rounded)),
-            IconButton(tooltip: revealKey ? 'Hide pairing key' : 'Show pairing key', onPressed: () => setState(() => revealKey = !revealKey), icon: Icon(revealKey ? Icons.visibility_off_outlined : Icons.visibility_outlined)),
-          ]),
-        ),
-      ),
-    ]),
+    _devicePicker(),
     const SizedBox(height: 14),
     FilledButton.icon(
       onPressed: canSend ? send : null,
@@ -509,11 +590,92 @@ class _DashboardState extends State<Dashboard> {
     ),
     const SizedBox(height: 10),
     TextButton.icon(
-      onPressed: () => setState(() => page = 2),
+      onPressed: () => navigate(2),
       icon: const Icon(Icons.help_outline, size: 18),
       label: const Text('Can’t connect? Get help'),
     ),
   ];
+
+  Widget _devicePicker() {
+    final colors = Theme.of(context).colorScheme;
+    return _panel(title: 'Nearby devices', icon: Icons.wifi_tethering_rounded, children: [
+      Row(children: [
+        if (deviceScanning) ...[
+          const SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2)),
+          const SizedBox(width: 10),
+        ] else Icon(nearby.isEmpty ? Icons.wifi_find_rounded : Icons.devices_rounded,
+          size: 21, color: colors.primary),
+        if (!deviceScanning) const SizedBox(width: 8),
+        Expanded(child: Text(deviceScanning ? 'Scanning your local network…' :
+          nearby.isEmpty ? 'No devices found' : '${nearby.length} device${nearby.length == 1 ? '' : 's'} found',
+          style: const TextStyle(fontWeight: FontWeight.w600))),
+        IconButton(tooltip: 'Scan again', onPressed: busy || deviceScanning ? null : scanDevices, icon: const Icon(Icons.refresh_rounded)),
+      ]),
+      const SizedBox(height: 6),
+      Text('Keep FlowDrop open on the other device and tap Start receiving.',
+        style: TextStyle(color: colors.onSurfaceVariant)),
+      for (final device in nearby) ...[
+        const SizedBox(height: 12),
+        Material(
+          color: selectedDevice?.address == device.address && !manualConnection ?
+            colors.primaryContainer : colors.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(14),
+          child: ListTile(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            onTap: busy ? null : () => chooseNearby(device),
+            leading: const Icon(Icons.devices_other),
+            title: Text(device.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: Text(device.address),
+            trailing: Icon(selectedDevice?.address == device.address && !manualConnection ?
+              Icons.check_circle_rounded : Icons.chevron_right_rounded),
+          ),
+        ),
+      ],
+      if (scanFinished && nearby.isEmpty && !manualConnection) ...[
+        const SizedBox(height: 14),
+        Container(
+          decoration: BoxDecoration(
+            color: colors.tertiaryContainer,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: colors.tertiary),
+          ),
+          child: TextButton.icon(
+            key: const Key('manual-fallback'),
+            onPressed: busy ? null : openManualConnection,
+            icon: Icon(Icons.link_rounded, color: colors.onTertiaryContainer),
+            label: Text('No devices found? Connect manually',
+              style: TextStyle(color: colors.onTertiaryContainer, fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
+          ),
+        ),
+      ] else if (!manualConnection && (nearby.isNotEmpty || (!deviceScanning && !scanFinished))) ...[
+        const SizedBox(height: 8),
+        TextButton(onPressed: busy ? null : openManualConnection, child: const Text('Connect manually by IP')),
+      ],
+      if (manualConnection) ...[
+        const SizedBox(height: 14),
+        TextField(
+          controller: ip, enabled: !busy, autocorrect: false,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            labelText: 'Receiver IPv4 address', hintText: '192.168.1.12',
+            prefixIcon: const Icon(Icons.lan_outlined),
+            suffixIcon: IconButton(tooltip: 'Paste IP address', onPressed: busy ? null : () => pasteValue(ip), icon: const Icon(Icons.content_paste_rounded)),
+          ),
+        ),
+        TextButton(onPressed: busy ? null : () {
+          setState(() { manualConnection = false; selectedDevice = null; ip.clear(); });
+          scanDevices();
+        }, child: const Text('Back to nearby devices')),
+      ],
+      const SizedBox(height: 10),
+      Row(children: [
+        Icon(Icons.lock_outline_rounded, size: 18, color: colors.primary),
+        const SizedBox(width: 8),
+        Expanded(child: Text('Encryption is automatic. Compare the security code to approve the connection.',
+          style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12))),
+      ]),
+    ]);
+  }
 
   Widget _fileSelection() {
     final colors = Theme.of(context).colorScheme;
@@ -556,7 +718,7 @@ class _DashboardState extends State<Dashboard> {
   List<Widget> _receivePage() {
     final colors = Theme.of(context).colorScheme;
     return [
-      _heading('Receive from a device', 'Start a private receiving session and share your details.'),
+      _heading('Receive from a device', 'Make this device discoverable and approve incoming transfers.'),
       Container(
         padding: const EdgeInsets.all(22),
         decoration: BoxDecoration(
@@ -577,7 +739,7 @@ class _DashboardState extends State<Dashboard> {
               Text(receiving ? 'Listening on your network' : 'Receiver is off',
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(height: 4),
-              Text(receiving ? 'The sender can now connect.' : 'Your device is not accepting transfers.'),
+              Text(receiving ? 'Nearby senders can find and connect to this device.' : 'Your device is not accepting transfers.'),
             ])),
           ]),
           const SizedBox(height: 20),
@@ -597,13 +759,11 @@ class _DashboardState extends State<Dashboard> {
         if (addresses.isEmpty) Text(scanning ? 'Checking network…' : 'No local IPv4 address found. Connect to a local network.'),
         for (final address in addresses) _copyRow(address, 'IP address'),
         const Divider(height: 26),
-        Text('One-time pairing key', style: TextStyle(color: colors.onSurfaceVariant)),
+        Text('Device name', style: TextStyle(color: colors.onSurfaceVariant)),
+        const SizedBox(height: 7),
+        Text(deviceName, style: const TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 8),
-        if (receiving) ...[
-          _copyRow(receiver!.key, 'Pairing key'),
-          const SizedBox(height: 8),
-          const Text('Keep this key private. Stop and restart receiving after each authenticated transfer.'),
-        ] else const Text('Start receiving to generate a new key.'),
+        const Text('Your encryption keys are generated in the background. Compare the security code with the sender and approve only connections you recognize.'),
       ]),
       const SizedBox(height: 14),
       _panel(title: 'Save destination', icon: Icons.folder_outlined, children: [
@@ -678,7 +838,7 @@ class _DashboardState extends State<Dashboard> {
         controller: faqSearch,
         onChanged: (_) => setState(() {}),
         decoration: InputDecoration(
-          labelText: 'Search FAQs', hintText: 'Firewall, pairing key, storage…',
+          labelText: 'Search FAQs', hintText: 'Firewall, discovery, storage…',
           prefixIcon: const Icon(Icons.search_rounded),
           suffixIcon: faqSearch.text.isEmpty ? null : IconButton(tooltip: 'Clear search', onPressed: () => setState(faqSearch.clear), icon: const Icon(Icons.close)),
         ),
@@ -747,6 +907,62 @@ class _DashboardState extends State<Dashboard> {
   }
 }
 
+class ConnectionApprovalDialog extends StatefulWidget {
+  const ConnectionApprovalDialog({super.key, required this.prompt});
+  final PairingPrompt prompt;
+  @override
+  State<ConnectionApprovalDialog> createState() => _ConnectionApprovalDialogState();
+}
+
+class _ConnectionApprovalDialogState extends State<ConnectionApprovalDialog> {
+  Timer? _timer;
+  bool _closing = false;
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(const Duration(seconds: 80), () => close(false));
+    widget.prompt.cancelled.then((_) { if (mounted) close(false); });
+  }
+
+  void close(bool approved) {
+    if (!mounted || _closing) return;
+    _closing = true;
+    Navigator.of(context).pop(approved);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final prompt = widget.prompt;
+    return AlertDialog(
+      icon: const Icon(Icons.verified_user_outlined),
+      title: Text(prompt.incoming ? 'Incoming connection' : 'Verify secure connection'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(prompt.deviceName, style: const TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 12),
+        const Text('Compare the entire code on both devices. No typing is required.',
+          textAlign: TextAlign.center),
+        const SizedBox(height: 16),
+        SelectableText(prompt.code, textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, letterSpacing: 1,
+            color: Theme.of(context).colorScheme.primary)),
+        const SizedBox(height: 12),
+        const Text('Only continue if every group matches and you recognize the other device.',
+          textAlign: TextAlign.center),
+      ]),
+      actions: [
+        TextButton(onPressed: () => close(false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => close(true), child: const Text('Codes match')),
+      ],
+    );
+  }
+}
+
 String _formatBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';
   if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KiB';
@@ -761,15 +977,15 @@ class _Faq {
 
 const _faqs = [
   _Faq('Connection', 'Why can’t the devices connect?',
-    'Start receiving on the other device, copy its local IPv4 address, and connect both devices to the same reachable Wi-Fi, Ethernet network or hotspot. Use the connection test above. Guest Wi-Fi, router client isolation and some VPNs block local connections.'),
+    'Start receiving on the other device and scan nearby devices. After 10 seconds with no results, use the highlighted manual link and enter its local IPv4 address. Both devices must be reachable on the same LAN, Wi-Fi, Ethernet network or hotspot. Guest Wi-Fi, isolation and some VPNs block connections.'),
   _Faq('Connection', 'Windows firewall is blocking FlowDrop',
-    'When Windows requests network access, allow FlowDrop on a trusted private network. Check that TCP port 53317 is reachable. Do not disable your firewall or forward this port to the internet.'),
+    'When Windows requests network access, allow FlowDrop on a trusted private network. Check that TCP port 53317 is reachable and UDP port 53318 is allowed for discovery. Do not disable your firewall or forward this port to the internet.'),
   _Faq('Connection', 'Does FlowDrop need the internet?',
     'No. The two devices need a working local network connection. Internet access is only needed to download or update the app.'),
-  _Faq('Security', 'The pairing key is invalid',
-    'Copy the entire current key from the Receive screen. An authenticated transfer, including one that was interrupted, consumes the key. Stop and restart receiving to generate a fresh key.'),
+  _Faq('Security', 'The security codes do not match',
+    'Compare the entire security code on both devices and tap approval on each. If the codes differ, cancel both requests. No encryption key needs to be typed.'),
   _Faq('Security', 'How are my files encrypted?',
-    'FlowDrop uses AES-256-GCM with independently derived per-transfer data and acknowledgement keys. The pairing secret is never sent over the network. IP addresses, timing and approximate file sizes remain visible. Stored files are not encrypted by FlowDrop. This preview has not been independently security-audited.'),
+    'FlowDrop automatically establishes an ephemeral X25519 shared secret, verifies matching security codes on both devices, and uses AES-256-GCM with separate data and acknowledgement keys. Private keys are never transmitted. IP addresses, timing and approximate file sizes remain visible. Stored files are not encrypted by FlowDrop. This preview has not been independently security-audited.'),
   _Faq('Files', 'Where are received files saved?',
     'The receive screen shows your current save folder. Choose Change save folder before starting a session. On Android, folder access depends on the device and file picker; the default can be an app-private location.'),
   _Faq('Files', 'Why did a large transfer stop?',
@@ -777,7 +993,7 @@ const _faqs = [
   _Faq('Files', 'Can I share folders or several files?',
     'This preview sends one file, photo, video or text message per session. Folder sharing, multi-file batches and resume are planned rather than available now.'),
   _Faq('Devices', 'Can I use my phone’s hotspot?',
-    'Yes, if your hotspot allows clients to reach each other or the receiving host. Connect both devices to that local network and use the receiver’s displayed IP.'),
+    'Yes, if your hotspot allows clients to reach each other or the receiving host. Connect both to the local network and scan. If automatic discovery fails, use the receiver’s IP address.'),
   _Faq('Devices', 'Which operating systems are supported?',
     'The preview builds support Windows x64 and Android. iOS, macOS and Linux packages and physical cross-device validation are still planned.'),
 ];

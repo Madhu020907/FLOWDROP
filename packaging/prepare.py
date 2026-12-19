@@ -20,3 +20,73 @@ if platform == "android":
     content = content.replace("<application", '<uses-permission android:name="android.permission.INTERNET" />\n    <application android:usesCleartextTraffic="true"', 1)
     content = content.replace('android:label="flowdrop"', 'android:label="FlowDrop"')
     manifest.write_text(content, encoding="utf-8")
+    content = manifest.read_text(encoding="utf-8")
+    content = content.replace(
+        '<application',
+        '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />\n'
+        '    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />\n'
+        '    <application', 1)
+    manifest.write_text(content, encoding="utf-8")
+    activity = app / "android/app/src/main/kotlin/io/flowdrop/flowdrop/MainActivity.kt"
+    activity.write_text("""package io.flowdrop.flowdrop
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
+import android.os.Build
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private val permission = "android.permission.ACCESS_LOCAL_NETWORK"
+    private val requestCode = 5318
+    private var pending: MethodChannel.Result? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flowdrop/network")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "ensurePermission") {
+                    result.notImplemented()
+                } else if (Build.VERSION.SDK_INT < 37 ||
+                           checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+                    result.success(true)
+                } else if (pending != null) {
+                    result.success(false)
+                } else {
+                    pending = result
+                    requestPermissions(arrayOf(permission), requestCode)
+                }
+            }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>,
+                                            grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == this.requestCode) {
+            pending?.success(grantResults.isNotEmpty() &&
+                             grantResults[0] == PackageManager.PERMISSION_GRANTED)
+            pending = null
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        try {
+            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            multicastLock = wifi.createMulticastLock("flowdrop-discovery").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) { }
+    }
+
+    override fun onPause() {
+        try { if (multicastLock?.isHeld == true) multicastLock?.release() } catch (_: Exception) { }
+        multicastLock = null
+        super.onPause()
+    }
+}
+""", encoding="utf-8")

@@ -2,10 +2,17 @@ import 'dart:io';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flowdrop/transfer.dart';
+import 'package:flowdrop/discovery.dart';
+
+Future<void> sendBytes(List<int> bytes, PairingApproval approve) => sendTransfer(
+  address: '127.0.0.1', deviceName: 'Test sender', approve: approve,
+  name: 'sample.bin', size: bytes.length, stream: Stream.value(bytes),
+  progress: (_, __, ___) {},
+);
 
 void main() {
   test('AES-GCM round trip and tamper detection', () async {
-    final key = await deriveKey(parseKey(pairingKey()), randomBytes(32), 'data');
+    final key = await deriveKey(randomBytes(32), randomBytes(32), 'data');
     final original = utf8.encode('encrypted message');
     final encrypted = await seal(key, 1, original);
     expect(await open(key, 1, encrypted), original);
@@ -13,27 +20,70 @@ void main() {
     await expectLater(open(key, 1, encrypted), throwsA(anything));
   });
   test('different sequence numbers cannot authenticate a frame', () async {
-    final key = await deriveKey(parseKey(pairingKey()), randomBytes(32), 'data');
+    final key = await deriveKey(randomBytes(32), randomBytes(32), 'data');
     final encrypted = await seal(key, 1, [1, 2, 3]);
     await expectLater(open(key, 2, encrypted), throwsA(anything));
   });
-  test('loopback transfers multiple encrypted chunks and confirms saving', () async {
+  test('automatic key agreement matches on both devices and transfers multiple chunks', () async {
     final dir = await Directory.systemTemp.createTemp('flowdrop-test');
-    final receiver = Receiver(directory: dir, progress: (_, __, ___) {}, onMessage: (_) {});
+    String? receiverCode;
+    final receiver = Receiver(directory: dir, deviceName: 'Test receiver',
+      progress: (_, __, ___) {}, onMessage: (_) {},
+      approve: (prompt) async { receiverCode = prompt.code; return true; });
     try {
       await receiver.start();
       final bytes = List<int>.generate(chunkSize * 2 + 13, (i) => i % 251);
-      await sendTransfer(address: '127.0.0.1', pairing: receiver.key,
-        name: 'sample.bin', size: bytes.length, stream: Stream.value(bytes),
-        progress: (_, __, ___) {});
+      await sendBytes(bytes, (prompt) async {
+        expect(prompt.deviceName, 'Test receiver');
+        expect(prompt.code, receiverCode);
+        return true;
+      });
       final files = await dir.list().toList();
       expect(files, hasLength(1));
       expect(await (files.single as File).readAsBytes(), bytes);
+      final firstCode = receiverCode;
+      // A second transfer generates a fresh automatically negotiated session.
+      await sendBytes([42], (prompt) async {
+        expect(prompt.code, receiverCode);
+        expect(prompt.code, isNot(firstCode));
+        return true;
+      });
+      expect(await dir.list().length, 2);
     } finally {
       await receiver.stop();
       await dir.delete(recursive: true);
     }
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('declined connections cannot save a file', () async {
+    final dir = await Directory.systemTemp.createTemp('flowdrop-rejected');
+    final receiver = Receiver(directory: dir, deviceName: 'Rejecting receiver',
+      progress: (_, __, ___) {}, onMessage: (_) {}, approve: (_) async => false);
+    try {
+      await receiver.start();
+      await expectLater(sendBytes([1, 2, 3], (_) async => true), throwsA(anything));
+      expect(await dir.list().length, 0);
+    } finally {
+      await receiver.stop();
+      await dir.delete(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(seconds: 30)));
+
+  test('UDP discovery finds only responding FlowDrop receiver on loopback', () async {
+    final responder = DiscoveryResponder('Nearby test device', () => true);
+    final found = <NearbyDevice>[];
+    try {
+      await responder.start();
+      await discoverDevices(onDevice: found.add, duration: const Duration(seconds: 1),
+        testDestinations: [InternetAddress.loopbackIPv4]);
+      expect(found, hasLength(1));
+      expect(found.single.name, 'Nearby test device');
+      expect(found.single.address, '127.0.0.1');
+    } finally {
+      await responder.stop();
+    }
+  });
+
   test('unsafe path separators are removed', () {
     expect(safeName('../abc.txt'), isNot(contains('/')));
     expect(safeName(r'..\abc.txt'), isNot(contains(r'\')));
