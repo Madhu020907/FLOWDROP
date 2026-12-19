@@ -11,29 +11,38 @@ import 'package:path_provider/path_provider.dart';
 
 import 'transfer.dart';
 import 'discovery.dart';
+import 'local_state.dart';
 
 typedef DeviceScanner = Future<void> Function(void Function(NearbyDevice) onDevice);
+
+typedef TransferSender = Future<void> Function({
+  required String address, required String deviceName, required PairingApproval approve,
+  required String name, required int size, required Stream<List<int>> stream,
+  required Progress progress,
+});
 
 void main() => runApp(const FlowDrop());
 
 class FlowDrop extends StatefulWidget {
-  const FlowDrop({super.key, this.loadLocalSettings = true, this.deviceScanner});
+  const FlowDrop({super.key, this.loadLocalSettings = true, this.deviceScanner, this.sender});
   // Disabling native platform calls makes the interface easy to widget-test.
   final bool loadLocalSettings;
   final DeviceScanner? deviceScanner;
+  final TransferSender? sender;
   @override
   State<FlowDrop> createState() => _FlowDropState();
 }
 
 class _FlowDropState extends State<FlowDrop> {
-  ThemeMode _mode = ThemeMode.system;
-  Future<void> _writes = Future.value();
+  Appearance _appearance = Appearance.automatic;
+  LocalState? _store;
+  bool _themeChanged = false;
 
-  Future<File> _preferences() async {
-    final directory = await getApplicationSupportDirectory();
-    await directory.create(recursive: true);
-    return File(p.join(directory.path, 'theme.txt'));
-  }
+  ThemeMode get _mode => switch (_appearance) {
+    Appearance.automatic => ThemeMode.system,
+    Appearance.light => ThemeMode.light,
+    Appearance.dark || Appearance.black => ThemeMode.dark,
+  };
 
   @override
   void initState() {
@@ -43,37 +52,40 @@ class _FlowDropState extends State<FlowDrop> {
 
   Future<void> _loadTheme() async {
     try {
-      final file = await _preferences();
-      if (!await file.exists()) return;
-      final value = await file.readAsString();
-      if (mounted && _mode == ThemeMode.system) {
-        setState(() => _mode = value == 'dark' ? ThemeMode.dark : ThemeMode.light);
+      _store = LocalState(await getApplicationSupportDirectory());
+      final value = await _store!.read('theme.txt');
+      if (mounted && !_themeChanged) {
+        setState(() => _appearance = Appearance.values.firstWhere(
+          (choice) => choice.name == value, orElse: () => Appearance.automatic));
       }
-    } catch (_) {
-      // The system theme remains a safe fallback if preferences are unavailable.
-    }
+    } catch (_) {}
   }
 
-  void _toggleTheme(Brightness brightness) {
-    final next = brightness == Brightness.dark ? ThemeMode.light : ThemeMode.dark;
-    setState(() => _mode = next);
-    if (widget.loadLocalSettings) {
-      _writes = _writes.then((_) async {
-        try {
-          final file = await _preferences();
-          await file.writeAsString(next == ThemeMode.dark ? 'dark' : 'light', flush: true);
-        } catch (_) {}
-      });
-    }
+  void _changeTheme(Appearance choice) {
+    _themeChanged = true;
+    setState(() => _appearance = choice);
+    if (!widget.loadLocalSettings) return;
+    unawaited(() async {
+      try {
+        final store = _store ??= LocalState(await getApplicationSupportDirectory());
+        await store.write('theme.txt', _appearance.name);
+      } catch (_) {}
+    }());
   }
 
   ThemeData _theme(Brightness brightness) {
     final dark = brightness == Brightness.dark;
-    final colors = ColorScheme.fromSeed(
+    final black = dark && _appearance == Appearance.black;
+    var colors = ColorScheme.fromSeed(
       seedColor: dark ? const Color(0xff77e4cf) : const Color(0xff00786c),
       brightness: brightness,
     );
-    final background = dark ? const Color(0xff101817) : const Color(0xfff3f7f6);
+    if (black) {
+      colors = colors.copyWith(surface: Colors.black, surfaceContainerLowest: Colors.black,
+        surfaceContainerLow: const Color(0xff0a0a0a), surfaceContainer: const Color(0xff111111),
+        surfaceContainerHigh: const Color(0xff191919), surfaceContainerHighest: const Color(0xff242424));
+    }
+    final background = black ? Colors.black : dark ? const Color(0xff101817) : const Color(0xfff3f7f6);
     return ThemeData(
       useMaterial3: true,
       colorScheme: colors,
@@ -101,7 +113,7 @@ class _FlowDropState extends State<FlowDrop> {
     darkTheme: _theme(Brightness.dark),
     themeMode: _mode,
     home: Dashboard(
-      onThemeToggle: _toggleTheme,
+      appearance: _appearance, onThemeChange: _changeTheme, sender: widget.sender,
       initializeNative: widget.loadLocalSettings,
       deviceScanner: widget.deviceScanner,
     ),
@@ -111,8 +123,10 @@ class _FlowDropState extends State<FlowDrop> {
 enum ShareKind { file, text }
 
 class Dashboard extends StatefulWidget {
-  const Dashboard({super.key, required this.onThemeToggle, this.initializeNative = true, this.deviceScanner});
-  final void Function(Brightness) onThemeToggle;
+  const Dashboard({super.key, required this.appearance, required this.onThemeChange, this.initializeNative = true, this.deviceScanner, this.sender});
+  final Appearance appearance;
+  final ValueChanged<Appearance> onThemeChange;
+  final TransferSender? sender;
   final bool initializeNative;
   final DeviceScanner? deviceScanner;
   @override
@@ -123,6 +137,7 @@ class _DashboardState extends State<Dashboard> {
   final ip = TextEditingController();
   final message = TextEditingController();
   final faqSearch = TextEditingController();
+  final probeIp = TextEditingController();
 
   Receiver? receiver;
   Directory? destination;
@@ -142,31 +157,38 @@ class _DashboardState extends State<Dashboard> {
   NearbyDevice? selectedDevice;
   Timer? scanDeadline;
   int scanGeneration = 0;
-  String deviceName = 'FlowDrop device';
-  int page = 0;
+  String deviceName = randomDeviceName();
+  LocalState? localState;
+  final List<ReceivedFile> history = [];
+  bool loading = false;
+  String? historyWarning;
+  int page = 0, lastSharePage = 0;
   String faqCategory = 'All';
   ShareKind shareKind = ShareKind.file;
 
   bool get receiving => receiver?.running == true;
-  bool get busy => receiving || sending || starting || choosing;
+  bool get busy => loading || receiving || sending || starting || choosing;
+  bool get hasContent => shareKind == ShareKind.file ? picked != null : message.text.isNotEmpty;
   bool get canSend => !busy && ip.text.trim().isNotEmpty &&
       (selectedDevice != null || manualConnection) &&
-      (shareKind == ShareKind.file ? picked != null : message.text.isNotEmpty);
+      hasContent;
 
   @override
   void initState() {
     super.initState();
     if (widget.initializeNative) {
-      deviceName = localDeviceName();
-      initialize();
-    }
-    if (widget.initializeNative || widget.deviceScanner != null) {
+      loading = true;
+      unawaited(initialize());
+    } else if (widget.deviceScanner != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) scanDevices(); });
     }
   }
 
   void navigate(int value) {
-    setState(() => page = value);
+    setState(() {
+      page = value;
+      if (value < 2) lastSharePage = value;
+    });
     if (value == 0 && (widget.initializeNative || widget.deviceScanner != null) && !busy) scanDevices();
   }
 
@@ -219,6 +241,12 @@ class _DashboardState extends State<Dashboard> {
       manualConnection = false;
       ip.text = device.address;
     });
+    if (hasContent) {
+      unawaited(send());
+    } else {
+      report('Choose a file or enter text, then tap the receiver to send.');
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Choose what to share first.')));
+    }
   }
 
   void openManualConnection() {
@@ -239,7 +267,25 @@ class _DashboardState extends State<Dashboard> {
   }
 
   Future<void> initialize() async {
-    await refreshAddresses();
+    try {
+      localState = LocalState(await getApplicationSupportDirectory());
+      final storedName = await localState!.read('device-name.txt');
+      final name = storedName != null && storedName.isNotEmpty ? cleanDeviceName(storedName) : deviceName;
+      if (storedName == null || storedName.isEmpty) await localState!.write('device-name.txt', name);
+      final storedFolder = await localState!.read('save-folder.txt');
+      if (mounted) setState(() {
+        deviceName = name;
+        if (storedFolder != null && storedFolder.isNotEmpty) destination = Directory(storedFolder);
+      });
+      try {
+        final records = await localState!.readHistory();
+        if (mounted) setState(() => history.addAll(records));
+      } catch (_) {
+        if (mounted) setState(() => historyWarning = 'Previous history could not be read.');
+      }
+    } catch (_) {
+      report('Could not load local preferences. Changes may not persist.', failed: true);
+    }
     try {
       final doc = await getApplicationDocumentsDirectory();
       if (mounted && destination == null) {
@@ -247,6 +293,46 @@ class _DashboardState extends State<Dashboard> {
       }
     } catch (error) {
       report(explain(error), failed: true);
+    }
+    if (!mounted) return;
+    setState(() => loading = false);
+    unawaited(refreshAddresses());
+    if (page == 0) unawaited(scanDevices());
+  }
+
+  Future<void> regenerateName() async {
+    if (busy) return;
+    final name = randomDeviceName();
+    setState(() => deviceName = name);
+    try { await localState?.write('device-name.txt', name); }
+    catch (_) { report('Could not save the new device name.', failed: true); }
+  }
+
+  Future<void> recordReceived(ReceivedFile record) async {
+    if (!mounted) return;
+    setState(() => history.insert(0, record));
+    try { await localState?.writeHistory(history); }
+    catch (_) {
+      if (mounted) setState(() => historyWarning = 'Could not save history. Received files are still saved.');
+    }
+  }
+
+  Future<void> clearHistory() async {
+    if (busy) return;
+    final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+      title: const Text('Clear received history?'),
+      content: const Text('This removes history records, not the files you received.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Clear history')),
+      ],
+    ));
+    if (confirmed != true || !mounted || busy) return;
+    try {
+      await localState?.writeHistory([]);
+      if (mounted) setState(() { history.clear(); historyWarning = null; });
+    } catch (_) {
+      if (mounted) setState(() => historyWarning = 'Could not clear saved history.');
     }
   }
 
@@ -306,22 +392,21 @@ class _DashboardState extends State<Dashboard> {
     if (busy) return;
     try {
       final path = await FilePicker.platform.getDirectoryPath();
-      if (path != null && mounted) setState(() => destination = Directory(path));
+      if (path != null && mounted) {
+        setState(() => destination = Directory(path));
+        await localState?.write('save-folder.txt', path);
+      }
     } catch (_) { report('The folder picker is unavailable. Use the default app folder.', failed: true); }
   }
 
   Future<void> send() async {
     if (!canSend) return;
-    if (!await ensureNetworkPermission()) {
-      report('Allow local network access in Android settings.', failed: true);
-      return;
-    }
-    if (!mounted || !canSend) return;
     final file = picked;
     final textMode = shareKind == ShareKind.text;
     final bytes = textMode ? Uint8List.fromList(utf8.encode(message.text)) : Uint8List(0);
+    final address = (selectedDevice?.address ?? ip.text).trim();
     try {
-      final target = InternetAddress.tryParse((selectedDevice?.address ?? ip.text).trim());
+      final target = InternetAddress.tryParse(address);
       if (target == null || target.type != InternetAddressType.IPv4) {
         throw const FormatException('Enter the receiver’s IPv4 address, for example 192.168.1.12.');
       }
@@ -334,9 +419,14 @@ class _DashboardState extends State<Dashboard> {
       transferStarted = null; problem = false; status = 'Connecting securely…';
     });
     try {
+      if (!await ensureNetworkPermission()) {
+        report('Allow local network access in Android settings.', failed: true);
+        return;
+      }
+      if (!mounted) return;
       final name = textMode ? 'message.txt' : p.basename(file!.path);
-      await sendTransfer(
-        address: selectedDevice?.address ?? ip.text, deviceName: deviceName, approve: approveConnection, name: name,
+      await (widget.sender ?? sendTransfer)(
+        address: address, deviceName: deviceName, approve: approveConnection, name: name,
         size: textMode ? bytes.length : await file!.length(),
         stream: textMode ? Stream.value(bytes) : file!.openRead(),
         progress: updateProgress,
@@ -350,6 +440,7 @@ class _DashboardState extends State<Dashboard> {
     if (starting || sending || choosing) return;
     setState(() => starting = true);
     try {
+      if (loading) return;
       if (receiving) {
         await receiver!.stop();
         report('Receiver stopped.');
@@ -365,7 +456,7 @@ class _DashboardState extends State<Dashboard> {
           savedNotice = null;
         });
         receiver = Receiver(directory: folder, progress: updateProgress, onMessage: receiverMessage,
-          deviceName: deviceName, approve: approveConnection);
+          deviceName: deviceName, approve: approveConnection, onReceived: recordReceived);
         await receiver!.start();
         report(receiver!.discoveryAvailable ? 'Visible to nearby FlowDrop devices. Approve the incoming connection.' : 'Listening by IP. Automatic discovery could not start on this device.');
       }
@@ -400,7 +491,7 @@ class _DashboardState extends State<Dashboard> {
       return;
     }
     if (!mounted) return;
-    final target = InternetAddress.tryParse(ip.text.trim());
+    final target = InternetAddress.tryParse(probeIp.text.trim());
     if (target == null || target.type != InternetAddressType.IPv4) {
       setState(() => probeResult = 'Enter a valid receiver IPv4 address before testing.');
       return;
@@ -425,26 +516,25 @@ class _DashboardState extends State<Dashboard> {
     receiver?.stop();
     scanDeadline?.cancel();
     scanGeneration++;
-    ip.dispose(); message.dispose(); faqSearch.dispose();
+    ip.dispose(); message.dispose(); faqSearch.dispose(); probeIp.dispose();
     super.dispose();
   }
 
   static const _destinations = [
     NavigationDestination(icon: Icon(Icons.north_east_rounded), label: 'Send'),
     NavigationDestination(icon: Icon(Icons.south_west_rounded), label: 'Receive'),
-    NavigationDestination(icon: Icon(Icons.help_outline_rounded), label: 'Help'),
   ];
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final dark = theme.brightness == Brightness.dark;
     return LayoutBuilder(builder: (context, constraints) {
       final desktop = constraints.maxWidth >= 960;
       return Scaffold(
         appBar: AppBar(
-          titleSpacing: 20,
+          leading: page >= 2 ? IconButton(tooltip: 'Back', onPressed: () => navigate(lastSharePage), icon: const Icon(Icons.arrow_back_rounded)) : null,
+          titleSpacing: page >= 2 ? 0 : 20,
           title: Row(mainAxisSize: MainAxisSize.min, children: [
             Container(
               width: 38, height: 38,
@@ -465,23 +555,19 @@ class _DashboardState extends State<Dashboard> {
                 const Text('Encrypted transfers'),
               ]),
             ),
-            IconButton(
-              key: const Key('theme-toggle'),
-              tooltip: dark ? 'Switch to light mode' : 'Switch to dark mode',
-              onPressed: () => widget.onThemeToggle(theme.brightness),
-              icon: Icon(dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
-            ),
+            IconButton(tooltip: 'History', onPressed: () => navigate(3), icon: const Icon(Icons.history_rounded)),
+            IconButton(tooltip: 'Settings', onPressed: () => navigate(2), icon: const Icon(Icons.settings_outlined)),
             const SizedBox(width: 12),
           ],
         ),
-        bottomNavigationBar: desktop ? null : NavigationBar(
+        bottomNavigationBar: desktop || page >= 2 ? null : NavigationBar(
           selectedIndex: page, destinations: _destinations,
           onDestinationSelected: navigate,
         ),
         body: SafeArea(
           top: false,
           child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            if (desktop) ...[
+            if (desktop && page < 2) ...[
               NavigationRail(
                 extended: true,
                 backgroundColor: colors.surfaceContainerLow,
@@ -491,7 +577,6 @@ class _DashboardState extends State<Dashboard> {
                 destinations: const [
                   NavigationRailDestination(icon: Icon(Icons.north_east_rounded), label: Text('Send')),
                   NavigationRailDestination(icon: Icon(Icons.south_west_rounded), label: Text('Receive')),
-                  NavigationRailDestination(icon: Icon(Icons.help_outline_rounded), label: Text('Help & FAQ')),
                 ],
               ),
               VerticalDivider(width: 1, color: colors.outlineVariant),
@@ -501,14 +586,18 @@ class _DashboardState extends State<Dashboard> {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 980),
                   child: ListView(
+                    key: ValueKey(page),
                     padding: EdgeInsets.symmetric(horizontal: desktop ? 40 : 20, vertical: 24),
                     children: [
                       if (page == 0) ..._sendPage(),
                       if (page == 1) ..._receivePage(),
-                      if (page == 2) ..._helpPage(),
-                      if (page != 2) ...[
+                      if (page == 2) ..._settingsPage(),
+                      if (page == 3) ..._historyPage(),
+                      if (page < 2) ...[
                         const SizedBox(height: 20),
                         _transferStatus(),
+                        const SizedBox(height: 14),
+                        _connectionDetails(),
                       ],
                       const SizedBox(height: 10),
                     ],
@@ -554,7 +643,7 @@ class _DashboardState extends State<Dashboard> {
   }
 
   List<Widget> _sendPage() => [
-    _heading('Send something', 'Share directly to a device on your local network.'),
+    _heading('Send something', 'Choose a file or text, then tap a nearby receiver.'),
     if (receiving) ...[
       _notice('Receiving is active. Stop receiving before you send.', Icons.info_outline),
       const SizedBox(height: 12),
@@ -582,12 +671,14 @@ class _DashboardState extends State<Dashboard> {
     ]),
     const SizedBox(height: 14),
     _devicePicker(),
+    if (manualConnection) ...[
     const SizedBox(height: 14),
     FilledButton.icon(
       onPressed: canSend ? send : null,
       icon: const Icon(Icons.north_east_rounded),
       label: Text(sending ? 'Sending…' : shareKind == ShareKind.file ? 'Send file' : 'Send text'),
     ),
+    ],
     const SizedBox(height: 10),
     TextButton.icon(
       onPressed: () => navigate(2),
@@ -625,7 +716,7 @@ class _DashboardState extends State<Dashboard> {
             onTap: busy ? null : () => chooseNearby(device),
             leading: const Icon(Icons.devices_other),
             title: Text(device.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: Text(device.address),
+            subtitle: Text(sending && selectedDevice?.address == device.address ? 'Connecting…' : hasContent ? 'Tap to send' : 'Choose content first'),
             trailing: Icon(selectedDevice?.address == device.address && !manualConnection ?
               Icons.check_circle_rounded : Icons.chevron_right_rounded),
           ),
@@ -736,22 +827,36 @@ class _DashboardState extends State<Dashboard> {
             ),
             const SizedBox(width: 14),
             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(receiving ? 'Listening on your network' : 'Receiver is off',
+              Text(deviceName,
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(height: 4),
-              Text(receiving ? 'Nearby senders can find and connect to this device.' : 'Your device is not accepting transfers.'),
+              Text(receiving ? 'Visible to nearby devices. Waiting for a transfer.' : 'Receiver is off. Start receiving to appear nearby.'),
             ])),
           ]),
           const SizedBox(height: 20),
           FilledButton.icon(
-            onPressed: starting || sending || choosing || (!receiving && destination == null) ? null : toggleReceive,
+            onPressed: loading || starting || sending || choosing || (!receiving && destination == null) ? null : toggleReceive,
             icon: Icon(receiving ? Icons.stop_circle_outlined : Icons.play_arrow_rounded),
             label: Text(starting ? 'Please wait…' : receiving ? 'Stop receiving' : 'Start receiving'),
           ),
         ]),
       ),
       const SizedBox(height: 14),
-      _panel(title: 'Connection details', icon: Icons.lan_outlined, children: [
+      _panel(title: 'Save destination', icon: Icons.folder_outlined, children: [
+        SelectableText(destination?.path ?? 'Storage is loading…'),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(onPressed: busy ? null : pickDestination, icon: const Icon(Icons.folder_open_outlined), label: const Text('Change save folder')),
+        if (savedNotice != null) ...[
+          const SizedBox(height: 12),
+          _notice(savedNotice!, Icons.check_circle_outline),
+        ],
+      ]),
+    ];
+  }
+
+  Widget _connectionDetails() {
+    final colors = Theme.of(context).colorScheme;
+    return _panel(title: 'Connection details', icon: Icons.lan_outlined, children: [
         Row(children: [
           Expanded(child: Text('Local IPv4 addresses', style: TextStyle(color: colors.onSurfaceVariant))),
           IconButton(tooltip: 'Refresh network addresses', onPressed: scanning ? null : refreshAddresses, icon: const Icon(Icons.refresh_rounded)),
@@ -764,18 +869,7 @@ class _DashboardState extends State<Dashboard> {
         Text(deviceName, style: const TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 8),
         const Text('Your encryption keys are generated in the background. Compare the security code with the sender and approve only connections you recognize.'),
-      ]),
-      const SizedBox(height: 14),
-      _panel(title: 'Save destination', icon: Icons.folder_outlined, children: [
-        SelectableText(destination?.path ?? 'Storage is loading…'),
-        const SizedBox(height: 12),
-        OutlinedButton.icon(onPressed: busy ? null : pickDestination, icon: const Icon(Icons.folder_open_outlined), label: const Text('Change save folder')),
-        if (savedNotice != null) ...[
-          const SizedBox(height: 12),
-          _notice(savedNotice!, Icons.check_circle_outline),
-        ],
-      ]),
-    ];
+      ]);
   }
 
   Widget _copyRow(String value, String label) => Row(children: [
@@ -796,7 +890,7 @@ class _DashboardState extends State<Dashboard> {
     );
   }
 
-  List<Widget> _helpPage() {
+  List<Widget> _settingsPage() {
     final colors = Theme.of(context).colorScheme;
     final query = faqSearch.text.trim().toLowerCase();
     final visible = _faqs.where((item) =>
@@ -804,7 +898,38 @@ class _DashboardState extends State<Dashboard> {
       (query.isEmpty || '${item.question} ${item.answer} ${item.category}'.toLowerCase().contains(query))
     ).toList();
     return [
-      _heading('Help & troubleshooting', 'Check your network, then find a solution to your issue.'),
+      _heading('Settings', 'Personalize FlowDrop, manage storage and troubleshoot connections.'),
+      _panel(title: 'Appearance', icon: Icons.palette_outlined, children: [
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final option in Appearance.values) ChoiceChip(
+            label: Text(switch (option) {
+              Appearance.automatic => 'Automatic',
+              Appearance.light => 'Light',
+              Appearance.dark => 'Dark',
+              Appearance.black => 'Black',
+            }),
+            selected: widget.appearance == option,
+            onSelected: (_) => widget.onThemeChange(option),
+          ),
+        ]),
+        const SizedBox(height: 8),
+        const Text('Automatic follows your system. Black uses a pure black background.'),
+      ]),
+      const SizedBox(height: 14),
+      _panel(title: 'Your device', icon: Icons.devices_outlined, children: [
+        _copyRow(deviceName, 'device name'),
+        OutlinedButton.icon(onPressed: busy ? null : regenerateName, icon: const Icon(Icons.shuffle_rounded), label: const Text('Generate new name')),
+        const SizedBox(height: 8),
+        const Text('The name stays the same until you generate another. It is not proof of identity.'),
+      ]),
+      const SizedBox(height: 14),
+      _panel(title: 'Storage & history', icon: Icons.folder_outlined, children: [
+        SelectableText(destination?.path ?? 'Default app folder'),
+        OutlinedButton.icon(onPressed: busy ? null : pickDestination, icon: const Icon(Icons.folder_open_outlined), label: const Text('Change save folder')),
+        OutlinedButton.icon(onPressed: history.isEmpty || busy ? null : clearHistory, icon: const Icon(Icons.delete_outline), label: const Text('Clear history')),
+        const Text('Clearing history does not delete your files.'),
+      ]),
+      const SizedBox(height: 14),
       _panel(title: 'Network check', icon: Icons.health_and_safety_outlined, children: [
         Row(children: [
           Icon(addresses.isEmpty ? Icons.warning_amber_rounded : Icons.check_circle_outline,
@@ -817,13 +942,13 @@ class _DashboardState extends State<Dashboard> {
         if (addresses.isNotEmpty) Text(addresses.join('  ·  '), style: TextStyle(color: colors.onSurfaceVariant)),
         const SizedBox(height: 14),
         TextField(
-          controller: ip, enabled: !busy && !checking, autocorrect: false,
+          controller: probeIp, enabled: !busy && !checking, autocorrect: false,
           onChanged: (_) => setState(() => probeResult = null),
           decoration: const InputDecoration(labelText: 'Receiver IP for connection test', hintText: '192.168.1.12'),
         ),
         const SizedBox(height: 12),
         OutlinedButton.icon(
-          onPressed: checking || busy || ip.text.trim().isEmpty ? null : testConnection,
+          onPressed: checking || busy || probeIp.text.trim().isEmpty ? null : testConnection,
           icon: const Icon(Icons.network_check_rounded),
           label: Text(checking ? 'Checking…' : 'Test connection'),
         ),
@@ -878,6 +1003,36 @@ class _DashboardState extends State<Dashboard> {
       ),
     ];
   }
+
+  List<Widget> _historyPage() => [
+    _heading('Received history', 'Completed incoming transfers, saved on this device.'),
+    if (historyWarning != null) ...[_notice(historyWarning!, Icons.warning_amber_outlined), const SizedBox(height: 12)],
+    if (history.isEmpty) _panel(icon: Icons.history_rounded, title: 'No received files yet', children: [
+      const Text('Files appear here only after they have been saved successfully.'),
+      const SizedBox(height: 12),
+      FilledButton(onPressed: () => navigate(1), child: const Text('Go to Receive')),
+    ]),
+    for (final record in history) Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: _panel(children: [
+        ExpansionTile(
+          leading: const Icon(Icons.description_outlined),
+          title: Text(record.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+          subtitle: Text('${_formatBytes(record.size)} · From ${record.sender}'),
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: const EdgeInsets.only(bottom: 8),
+          children: [
+            Align(alignment: Alignment.centerLeft, child: Text('Received: ${record.receivedAt.toLocal().toString().split('.')[0]}')),
+            const SizedBox(height: 8),
+            Align(alignment: Alignment.centerLeft, child: SelectableText('Sender IP: ${record.address}')),
+            const SizedBox(height: 8),
+            const Align(alignment: Alignment.centerLeft, child: Text('Saved location')),
+            _copyRow(record.path, 'file path'),
+          ],
+        ),
+      ]),
+    ),
+  ];
 
   Widget _transferStatus() {
     final colors = Theme.of(context).colorScheme;
@@ -986,6 +1141,8 @@ const _faqs = [
     'Compare the entire security code on both devices and tap approval on each. If the codes differ, cancel both requests. No encryption key needs to be typed.'),
   _Faq('Security', 'How are my files encrypted?',
     'FlowDrop automatically establishes an ephemeral X25519 shared secret, verifies matching security codes on both devices, and uses AES-256-GCM with separate data and acknowledgement keys. Private keys are never transmitted. IP addresses, timing and approximate file sizes remain visible. Stored files are not encrypted by FlowDrop. This preview has not been independently security-audited.'),
+  _Faq('Files', 'Where is my received-file history?',
+    'Tap the history button at the top. Expand a received file to see its sender, time, size and saved path. Clearing history in Settings leaves the files untouched.'),
   _Faq('Files', 'Where are received files saved?',
     'The receive screen shows your current save folder. Choose Change save folder before starting a session. On Android, folder access depends on the device and file picker; the default can be an app-private location.'),
   _Faq('Files', 'Why did a large transfer stop?',

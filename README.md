@@ -2,18 +2,22 @@
 
 Direct, offline sharing of files, photos and text on a reachable local network (Wi-Fi, Ethernet or hotspot). No account or cloud relay.
 
-## Preview v0.3.0
+## Preview v0.4.0
 
 Get the Windows x64 installer and Android APK from [Releases](https://github.com/Madhu020907/FLOWDROP/releases). See [GitHub Actions](https://github.com/Madhu020907/FLOWDROP/actions) for build status. Windows uses an unsigned installer, Android uses test signing.
 
-1. Update **both** devices to v0.3.0. The new handshake is incompatible with older releases.
+1. Update both devices to v0.4.0 for the latest interface. The v0.3.0 secure protocol remains compatible; earlier versions are incompatible.
 2. On the receiver, open Receive and select Start receiving. Keep the app open.
 3. On the sender, select a file/photo or enter text. Nearby FlowDrop receivers are automatically discovered over local UDP broadcast/multicast.
-4. Select a receiver and Send. After ten seconds without a result, a highlighted manual connection link below the file lets you enter the receiver's displayed IPv4 address.
+4. Tap the receiver’s name to start the transfer immediately. Manual IP transfers still use the Send button. After ten seconds without a result, a highlighted manual connection link below the file lets you enter the receiver's displayed IPv4 address.
 5. Compare the security code on both screens. If all groups match and you recognize the other device, approve on both. **No encryption key needs to be entered.**
 6. The sender streams the encrypted file, and the receiver saves it in its chosen folder and returns an authenticated acknowledgement. A fresh secure session is negotiated for each transfer.
 
 Allow local-network access if Android asks, and allow FlowDrop on a trusted private Windows network. TCP 53317 carries transfers and UDP 53318 carries discovery. Do not forward either port to the internet. Guest network isolation, VPNs, firewalls and broadcast restrictions may prevent discovery; use the manual IP option when the two devices are reachable.
+
+## Settings and history
+
+A random friendly device name is generated once per installation. Change it in Settings when not sending or receiving. Choose Automatic (system), Light, Dark or Black appearance; change the save folder, run a network check or search FAQs from the same Settings screen. Tap History at the top to view successfully saved files, sender, size, date and saved location. Clear history removes records only, not received files. Connection details are below transfer activity on both screens. Preferences and history are local to the device.
 
 ## Security model
 
@@ -42,7 +46,8 @@ The CI workflow includes the Android file-picker SDK compatibility patch, builds
 
 ## Project layout
 
-- `lib/main.dart`: responsive Material UI, saved dark mode, nearby-device selection, manual-link fallback, approval dialogs and searchable FAQs
+- `lib/main.dart`: responsive Material UI, four appearance modes, tap-to-send, received history, connection details, settings and searchable FAQs
+- `lib/local_state.dart`: random device names, saved preferences and received-file history
 - `lib/discovery.dart`: bounded UDP discovery and receiving announcements
 - `lib/transfer.dart`: ephemeral key agreement, approval and bounded-memory encrypted transport
 - `test/`: protocol, discovery, transfer and widget tests
