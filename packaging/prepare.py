@@ -26,11 +26,20 @@ if platform == "android":
         '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />\n'
         '    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />\n'
         '    <application', 1)
+    content = content.replace(
+        '</application>',
+        '    <provider android:name=".ReceivedFileProvider" '
+        'android:authorities="${applicationId}.received" '
+        'android:exported="false" android:grantUriPermissions="true" />\n'
+        '    </application>', 1)
     manifest.write_text(content, encoding="utf-8")
     activity = app / "android/app/src/main/kotlin/io/flowdrop/flowdrop/MainActivity.kt"
     activity.write_text("""package io.flowdrop.flowdrop
 
 import android.content.Context
+import android.content.ClipData
+import android.content.Intent
+import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -46,6 +55,28 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flowdrop/files")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "open") {
+                    result.notImplemented()
+                } else {
+                    try {
+                        val path = call.argument<String>("path") ?: throw IllegalArgumentException("Missing file")
+                        val uri = ReceivedFileProvider.register(this, path)
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, contentResolver.getType(uri))
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            clipData = ClipData.newRawUri("FlowDrop file", uri)
+                        }
+                        startActivity(intent)
+                        result.success(null)
+                    } catch (_: ActivityNotFoundException) {
+                        result.error("NO_VIEWER", "No installed app can open this file.", null)
+                    } catch (_: Exception) {
+                        result.error("OPEN_FAILED", "Could not open the saved file.", null)
+                    }
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "flowdrop/network")
             .setMethodCallHandler { call, result ->
                 if (call.method != "ensurePermission") {
@@ -90,3 +121,4 @@ class MainActivity : FlutterActivity() {
     }
 }
 """, encoding="utf-8")
+    shutil.copyfile(root / "packaging/android/ReceivedFileProvider.kt", activity.parent / "ReceivedFileProvider.kt")
