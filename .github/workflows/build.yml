@@ -1,0 +1,86 @@
+name: Build FlowDrop
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      - 'test/**'
+      - 'pubspec.yaml'
+      - 'packaging/**'
+      - '.github/workflows/build.yml'
+permissions:
+  contents: write
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: python3 packaging/prepare.py android
+      - run: flutter pub get
+        working-directory: buildapp
+      - run: flutter test
+        working-directory: buildapp
+      - run: flutter build apk --release
+        working-directory: buildapp
+      - run: mkdir -p dist && cp buildapp/build/app/outputs/flutter-apk/app-release.apk dist/FlowDrop-Android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlowDrop-Android
+          path: dist/FlowDrop-Android.apk
+          if-no-files-found: error
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: python packaging/prepare.py windows
+      - run: flutter pub get
+        working-directory: buildapp
+      - run: flutter test
+        working-directory: buildapp
+      - run: flutter build windows --release
+        working-directory: buildapp
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\flowdrop.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlowDrop-Windows
+          path: dist/FlowDrop-Setup-Windows-x64.exe
+          if-no-files-found: error
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.2.0
+          target_commitish: ${{ github.sha }}
+          name: FlowDrop 0.2.0 encrypted preview
+          prerelease: true
+          body: |
+            Preview builds: Windows x64 unsigned installer and Android test-signed APK.
+            Direct LAN file and text sharing with authenticated AES-256-GCM chunks.
+            Manual IPv4 pairing only. Not security-audited or benchmarked for 100 GB.
+          files: |
+            release/FlowDrop-Android.apk
+            release/FlowDrop-Setup-Windows-x64.exe
+          fail_on_unmatched_files: true
