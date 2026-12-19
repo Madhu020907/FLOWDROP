@@ -2,7 +2,9 @@
 
 Direct, offline sharing of files, photos and text over a reachable local network (Wi-Fi, Ethernet or hotspot). No account or cloud relay.
 
-## Encrypted preview (v0.2.0)
+## Encrypted preview (v0.2.1)
+
+New in this release: redesigned Send and Receive screens, a persistent light/dark theme, individual IP and pairing key copy controls, a searchable FAQ with categories, and a TCP reachability test. The encrypted transfer protocol has not changed.
 
 Download the Windows x64 installer or Android APK from [Releases](https://github.com/Madhu020907/FLOWDROP/releases) when both build jobs finish. See [GitHub Actions](https://github.com/Madhu020907/FLOWDROP/actions) for build status. The Windows installer is unsigned and the Android preview uses test signing.
 
@@ -42,7 +44,7 @@ GitHub Actions builds an APK and a Windows installer and publishes the preview a
 - `lib/transfer.dart`: bounded-memory encrypted transport
 - `test/transfer_test.dart`: encryption, tamper and local round-trip tests
 - `packaging/`: platform runner preparation and Windows installer
-- `flowdrop.py`: historical unencrypted prototype, incompatible with v0.2.0; do not use for sensitive transfers
+- `flowdrop.py`: historical unencrypted prototype, incompatible with v0.2.1; do not use for sensitive transfers
 
 ## Limitations and roadmap
 

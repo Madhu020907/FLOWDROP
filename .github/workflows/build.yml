@@ -86,13 +86,14 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.0
+          tag_name: v0.2.1
           target_commitish: ${{ github.sha }}
-          name: FlowDrop 0.2.0 encrypted preview
+          name: FlowDrop 0.2.1 encrypted preview
           prerelease: true
           body: |
             Preview builds: Windows x64 unsigned installer and Android test-signed APK.
             Direct LAN file and text sharing with authenticated AES-256-GCM chunks.
+            Redesigned Send and Receive screens, saved light/dark theme, searchable FAQs and TCP connection test.
             Manual IPv4 pairing only. Not security-audited or benchmarked for 100 GB.
           files: |
             release/FlowDrop-Android.apk
