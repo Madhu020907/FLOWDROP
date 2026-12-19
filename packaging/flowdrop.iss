@@ -1,7 +1,7 @@
 [Setup]
 AppId={{5FC04EB2-3D6F-4C9F-985C-DFCA5A22B211}
 AppName=FlowDrop
-AppVersion=0.3.0
+AppVersion=0.4.0
 DefaultDirName={localappdata}\Programs\FlowDrop
 DefaultGroupName=FlowDrop
 OutputDir=..\dist
