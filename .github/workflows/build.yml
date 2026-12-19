@@ -26,6 +26,20 @@ jobs:
       - run: python3 packaging/prepare.py android
       - run: flutter pub get
         working-directory: buildapp
+      - name: Align file picker Android compile SDK with lifecycle dependency
+        run: |
+          python3 - <<'PY'
+          import pathlib, os, re
+          root = pathlib.Path(os.environ.get("PUB_CACHE", pathlib.Path.home() / ".pub-cache"))
+          files = list(root.glob("hosted/*/file_picker-8.3.7/android/build.gradle*"))
+          if len(files) != 1:
+              raise SystemExit(f"Expected one file_picker Gradle file; got {files}")
+          path = files[0]
+          text, count = re.subn(r'(\bcompileSdk(?:Version)?\s*(?:=\s*)?)34\b', r'\g<1>36', path.read_text())
+          if count != 1:
+              raise SystemExit("Expected one compileSdk 34 assignment in file_picker")
+          path.write_text(text)
+          PY
       - run: flutter test
         working-directory: buildapp
       - run: flutter build apk --release
