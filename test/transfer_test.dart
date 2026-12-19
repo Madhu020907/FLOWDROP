@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flowdrop/transfer.dart';
 import 'package:flowdrop/discovery.dart';
+import 'package:flowdrop/local_state.dart';
 
 Future<void> sendBytes(List<int> bytes, PairingApproval approve) => sendTransfer(
   address: '127.0.0.1', deviceName: 'Test sender', approve: approve,
@@ -27,8 +28,10 @@ void main() {
   test('automatic key agreement matches on both devices and transfers multiple chunks', () async {
     final dir = await Directory.systemTemp.createTemp('flowdrop-test');
     String? receiverCode;
+    final records = <ReceivedFile>[];
     final receiver = Receiver(directory: dir, deviceName: 'Test receiver',
       progress: (_, __, ___) {}, onMessage: (_) {},
+      onReceived: (record) async { records.add(record); },
       approve: (prompt) async { receiverCode = prompt.code; return true; });
     try {
       await receiver.start();
@@ -41,6 +44,11 @@ void main() {
       final files = await dir.list().toList();
       expect(files, hasLength(1));
       expect(await (files.single as File).readAsBytes(), bytes);
+      expect(records, hasLength(1));
+      expect(records.single.name, 'sample.bin');
+      expect(records.single.sender, 'Test sender');
+      expect(records.single.path, files.single.path);
+      expect(records.single.size, bytes.length);
       final firstCode = receiverCode;
       // A second transfer generates a fresh automatically negotiated session.
       await sendBytes([42], (prompt) async {
