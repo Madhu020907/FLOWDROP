@@ -3,12 +3,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flowdrop/main.dart';
 import 'package:flowdrop/discovery.dart';
 import 'package:flowdrop/transfer.dart';
+import 'package:flowdrop/local_state.dart';
+import 'package:flowdrop/open_received.dart';
 
 void main() {
   testWidgets('all four themes and top settings navigation work', (tester) async {
     await tester.pumpWidget(const FlowDrop(loadLocalSettings: false));
     await tester.pumpAndSettle();
-    expect(find.text('Send something'), findsOneWidget);
+    expect(find.text('Browse files'), findsOneWidget);
     final settings = find.byTooltip('Settings');
     await tester.tap(settings);
     await tester.pumpAndSettle();
@@ -29,7 +31,6 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Receive'));
     await tester.pumpAndSettle();
-    expect(find.text('Receive from a device'), findsOneWidget);
     expect(find.text('Start receiving'), findsOneWidget);
   });
 
@@ -42,7 +43,7 @@ void main() {
     expect(find.text('No received files yet'), findsOneWidget);
     await tester.tap(find.text('Go to Receive'));
     await tester.pumpAndSettle();
-    expect(find.text('Receive from a device'), findsOneWidget);
+    expect(find.text('Start receiving'), findsOneWidget);
   });
 
   testWidgets('file and text send modes are distinct', (tester) async {
@@ -142,6 +143,42 @@ void main() {
     expect(sends, 1);
     expect(find.text('Send text'), findsNothing);
     expect(find.text('Transfer complete. Receiver confirmed that the file was saved.'), findsOneWidget);
+  });
+
+  testWidgets('custom device name can be edited and displayed', (tester) async {
+    await tester.pumpWidget(const FlowDrop(loadLocalSettings: false));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Edit name'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'My laptop');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('My laptop'), findsOneWidget);
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Receive'));
+    await tester.pumpAndSettle();
+    expect(find.text('My laptop'), findsWidgets);
+  });
+
+  testWidgets('history file name opens file and details remain accessible', (tester) async {
+    String? openedPath;
+    final record = ReceivedFile(name: 'photo.png', path: '/saved/photo.png', size: 512,
+      sender: 'Mint Otter 4321', receivedAt: DateTime.utc(2026, 1, 1), address: '192.168.1.10');
+    await tester.pumpWidget(FlowDrop(loadLocalSettings: false, initialHistory: [record],
+      historyOpener: (path) async { openedPath = path; return HistoryOpenResult.opened; }));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('History'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('photo.png'));
+    await tester.pumpAndSettle();
+    expect(openedPath, record.path);
+    await tester.tap(find.byTooltip('Details'));
+    await tester.pumpAndSettle();
+    expect(find.text('Saved location'), findsOneWidget);
+    expect(find.text(record.path), findsOneWidget);
   });
 
 }

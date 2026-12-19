@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'transfer.dart';
 import 'discovery.dart';
 import 'local_state.dart';
+import 'open_received.dart';
 
 typedef DeviceScanner = Future<void> Function(void Function(NearbyDevice) onDevice);
 
@@ -24,11 +25,13 @@ typedef TransferSender = Future<void> Function({
 void main() => runApp(const FlowDrop());
 
 class FlowDrop extends StatefulWidget {
-  const FlowDrop({super.key, this.loadLocalSettings = true, this.deviceScanner, this.sender});
+  const FlowDrop({super.key, this.loadLocalSettings = true, this.deviceScanner, this.sender, this.historyOpener, this.initialHistory = const []});
   // Disabling native platform calls makes the interface easy to widget-test.
   final bool loadLocalSettings;
   final DeviceScanner? deviceScanner;
   final TransferSender? sender;
+  final HistoryOpener? historyOpener;
+  final List<ReceivedFile> initialHistory;
   @override
   State<FlowDrop> createState() => _FlowDropState();
 }
@@ -115,6 +118,7 @@ class _FlowDropState extends State<FlowDrop> {
     home: Dashboard(
       appearance: _appearance, onThemeChange: _changeTheme, sender: widget.sender,
       initializeNative: widget.loadLocalSettings,
+      historyOpener: widget.historyOpener, initialHistory: widget.initialHistory,
       deviceScanner: widget.deviceScanner,
     ),
   );
@@ -123,10 +127,12 @@ class _FlowDropState extends State<FlowDrop> {
 enum ShareKind { file, text }
 
 class Dashboard extends StatefulWidget {
-  const Dashboard({super.key, required this.appearance, required this.onThemeChange, this.initializeNative = true, this.deviceScanner, this.sender});
+  const Dashboard({super.key, required this.appearance, required this.onThemeChange, this.initializeNative = true, this.deviceScanner, this.sender, this.historyOpener, this.initialHistory = const []});
   final Appearance appearance;
   final ValueChanged<Appearance> onThemeChange;
   final TransferSender? sender;
+  final HistoryOpener? historyOpener;
+  final List<ReceivedFile> initialHistory;
   final bool initializeNative;
   final DeviceScanner? deviceScanner;
   @override
@@ -145,7 +151,6 @@ class _DashboardState extends State<Dashboard> {
   int? pickedSize;
   List<String> addresses = [];
   String status = 'Ready to transfer.';
-  String? savedNotice;
   String? probeResult;
   String filename = '';
   int transferred = 0, total = 0;
@@ -176,6 +181,7 @@ class _DashboardState extends State<Dashboard> {
   @override
   void initState() {
     super.initState();
+    history.addAll(widget.initialHistory);
     if (widget.initializeNative) {
       loading = true;
       unawaited(initialize());
@@ -300,12 +306,64 @@ class _DashboardState extends State<Dashboard> {
     if (page == 0) unawaited(scanDevices());
   }
 
-  Future<void> regenerateName() async {
+  void notify(String message) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> changeDeviceName(String name) async {
+    if (!mounted || busy) return;
+    final next = cleanDeviceName(name);
+    try {
+      await localState?.write('device-name.txt', next);
+      if (mounted) setState(() => deviceName = next);
+    } catch (_) { notify('Could not save device name.'); }
+  }
+
+  Future<void> regenerateName() => changeDeviceName(randomDeviceName());
+
+  Future<void> editDeviceName() async {
     if (busy) return;
-    final name = randomDeviceName();
-    setState(() => deviceName = name);
-    try { await localState?.write('device-name.txt', name); }
-    catch (_) { report('Could not save the new device name.', failed: true); }
+    final name = await showDialog<String>(
+      context: context, builder: (_) => DeviceNameDialog(initialName: deviceName),
+    );
+    if (name != null) await changeDeviceName(name);
+  }
+
+  Future<void> openHistoryFile(ReceivedFile record) async {
+    try {
+      final result = await (widget.historyOpener ?? openReceivedFile)(record.path);
+      if (result == HistoryOpenResult.revealed) notify('File location opened. Choose an app to view it.');
+    } on PlatformException catch (error) {
+      notify(error.message ?? 'Could not open file.');
+    } on FileSystemException catch (error) {
+      notify(error.message);
+    } on FormatException catch (error) {
+      notify(error.message);
+    } catch (_) { notify('Could not open file.'); }
+  }
+
+  Future<void> showFileDetails(ReceivedFile record) async {
+    await showDialog<void>(context: context, builder: (dialogContext) => AlertDialog(
+      title: Text(record.name, maxLines: 3, overflow: TextOverflow.ellipsis),
+      content: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min, children: [
+          Text('${_formatBytes(record.size)} · ${record.sender}'),
+          const SizedBox(height: 8),
+          Text(record.receivedAt.toLocal().toString().split('.')[0]),
+          const SizedBox(height: 8),
+          SelectableText('Sender IP: ${record.address}'),
+          const SizedBox(height: 8),
+          const Text('Saved location'),
+          _copyRow(record.path, 'file path'),
+        ])),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Close')),
+        FilledButton.icon(onPressed: () {
+          Navigator.pop(dialogContext);
+          unawaited(openHistoryFile(record));
+        }, icon: const Icon(Icons.open_in_new), label: const Text('Open file')),
+      ],
+    ));
   }
 
   Future<void> recordReceived(ReceivedFile record) async {
@@ -357,7 +415,6 @@ class _DashboardState extends State<Dashboard> {
     if (mounted) setState(() {
       status = text;
       problem = failed;
-      if (text.startsWith('Saved:')) savedNotice = text;
     });
   }
 
@@ -453,7 +510,6 @@ class _DashboardState extends State<Dashboard> {
         if (folder == null) { report('Storage is not ready. Choose a save folder.', failed: true); return; }
         setState(() {
           filename = ''; transferred = total = 0; transferStarted = null;
-          savedNotice = null;
         });
         receiver = Receiver(directory: folder, progress: updateProgress, onMessage: receiverMessage,
           deviceName: deviceName, approve: approveConnection, onReceived: recordReceived);
@@ -549,11 +605,7 @@ class _DashboardState extends State<Dashboard> {
           actions: [
             if (desktop) Padding(
               padding: const EdgeInsets.only(right: 12),
-              child: Row(children: [
-                Icon(Icons.lock_outline, size: 17, color: colors.primary),
-                const SizedBox(width: 6),
-                const Text('Encrypted transfers'),
-              ]),
+              child: Tooltip(message: 'Encrypted transfers', child: Icon(Icons.lock_outline, size: 20, color: colors.primary)),
             ),
             IconButton(tooltip: 'History', onPressed: () => navigate(3), icon: const Icon(Icons.history_rounded)),
             IconButton(tooltip: 'Settings', onPressed: () => navigate(2), icon: const Icon(Icons.settings_outlined)),
@@ -587,16 +639,17 @@ class _DashboardState extends State<Dashboard> {
                   constraints: const BoxConstraints(maxWidth: 980),
                   child: ListView(
                     key: ValueKey(page),
-                    padding: EdgeInsets.symmetric(horizontal: desktop ? 40 : 20, vertical: 24),
+                    padding: EdgeInsets.symmetric(horizontal: desktop ? 32 : 16, vertical: 16),
                     children: [
                       if (page == 0) ..._sendPage(),
                       if (page == 1) ..._receivePage(),
                       if (page == 2) ..._settingsPage(),
                       if (page == 3) ..._historyPage(),
                       if (page < 2) ...[
-                        const SizedBox(height: 20),
-                        _transferStatus(),
-                        const SizedBox(height: 14),
+                        if (status != 'Ready to transfer.' || filename.isNotEmpty) ...[
+                          const SizedBox(height: 12), _transferStatus(),
+                        ],
+                        const SizedBox(height: 12),
                         _connectionDetails(),
                       ],
                       const SizedBox(height: 10),
@@ -611,20 +664,16 @@ class _DashboardState extends State<Dashboard> {
     });
   }
 
-  Widget _heading(String title, String description) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Text(title, style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.8)),
-      const SizedBox(height: 6),
-      Text(description, style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-      const SizedBox(height: 24),
-    ],
+  Widget _heading(String title) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Text(title, style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+      fontWeight: FontWeight.w800, letterSpacing: -0.8)),
   );
 
   Widget _panel({required List<Widget> children, String? title, IconData? icon}) {
     final colors = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: colors.surface, borderRadius: BorderRadius.circular(20),
         border: Border.all(color: colors.outlineVariant),
@@ -635,7 +684,7 @@ class _DashboardState extends State<Dashboard> {
             if (icon != null) ...[Icon(icon, color: colors.primary, size: 21), const SizedBox(width: 9)],
             Expanded(child: Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700))),
           ]),
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
         ],
         ...children,
       ]),
@@ -643,12 +692,11 @@ class _DashboardState extends State<Dashboard> {
   }
 
   List<Widget> _sendPage() => [
-    _heading('Send something', 'Choose a file or text, then tap a nearby receiver.'),
     if (receiving) ...[
       _notice('Receiving is active. Stop receiving before you send.', Icons.info_outline),
       const SizedBox(height: 12),
     ],
-    _panel(title: 'What are you sharing?', icon: Icons.attachment_rounded, children: [
+    _panel(children: [
       SegmentedButton<ShareKind>(
         showSelectedIcon: false,
         segments: const [
@@ -679,12 +727,6 @@ class _DashboardState extends State<Dashboard> {
       label: Text(sending ? 'Sending…' : shareKind == ShareKind.file ? 'Send file' : 'Send text'),
     ),
     ],
-    const SizedBox(height: 10),
-    TextButton.icon(
-      onPressed: () => navigate(2),
-      icon: const Icon(Icons.help_outline, size: 18),
-      label: const Text('Can’t connect? Get help'),
-    ),
   ];
 
   Widget _devicePicker() {
@@ -697,14 +739,11 @@ class _DashboardState extends State<Dashboard> {
         ] else Icon(nearby.isEmpty ? Icons.wifi_find_rounded : Icons.devices_rounded,
           size: 21, color: colors.primary),
         if (!deviceScanning) const SizedBox(width: 8),
-        Expanded(child: Text(deviceScanning ? 'Scanning your local network…' :
+        Expanded(child: Text(deviceScanning ? 'Scanning…' :
           nearby.isEmpty ? 'No devices found' : '${nearby.length} device${nearby.length == 1 ? '' : 's'} found',
           style: const TextStyle(fontWeight: FontWeight.w600))),
         IconButton(tooltip: 'Scan again', onPressed: busy || deviceScanning ? null : scanDevices, icon: const Icon(Icons.refresh_rounded)),
       ]),
-      const SizedBox(height: 6),
-      Text('Keep FlowDrop open on the other device and tap Start receiving.',
-        style: TextStyle(color: colors.onSurfaceVariant)),
       for (final device in nearby) ...[
         const SizedBox(height: 12),
         Material(
@@ -716,7 +755,7 @@ class _DashboardState extends State<Dashboard> {
             onTap: busy ? null : () => chooseNearby(device),
             leading: const Icon(Icons.devices_other),
             title: Text(device.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: Text(sending && selectedDevice?.address == device.address ? 'Connecting…' : hasContent ? 'Tap to send' : 'Choose content first'),
+            subtitle: sending && selectedDevice?.address == device.address ? const Text('Connecting…') : null,
             trailing: Icon(selectedDevice?.address == device.address && !manualConnection ?
               Icons.check_circle_rounded : Icons.chevron_right_rounded),
           ),
@@ -734,7 +773,7 @@ class _DashboardState extends State<Dashboard> {
             key: const Key('manual-fallback'),
             onPressed: busy ? null : openManualConnection,
             icon: Icon(Icons.link_rounded, color: colors.onTertiaryContainer),
-            label: Text('No devices found? Connect manually',
+            label: Text('Connect manually',
               style: TextStyle(color: colors.onTertiaryContainer, fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
           ),
         ),
@@ -758,19 +797,17 @@ class _DashboardState extends State<Dashboard> {
           scanDevices();
         }, child: const Text('Back to nearby devices')),
       ],
-      const SizedBox(height: 10),
-      Row(children: [
-        Icon(Icons.lock_outline_rounded, size: 18, color: colors.primary),
-        const SizedBox(width: 8),
-        Expanded(child: Text('Encryption is automatic. Compare the security code to approve the connection.',
-          style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12))),
-      ]),
     ]);
   }
 
   Widget _fileSelection() {
     final colors = Theme.of(context).colorScheme;
     final file = picked;
+    if (file == null) return OutlinedButton.icon(
+      onPressed: busy ? null : choose,
+      icon: const Icon(Icons.folder_open_outlined),
+      label: Text(choosing ? 'Opening picker…' : 'Browse files'),
+    );
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -783,24 +820,24 @@ class _DashboardState extends State<Dashboard> {
           Container(
             width: 48, height: 48, alignment: Alignment.center,
             decoration: BoxDecoration(color: colors.primaryContainer, borderRadius: BorderRadius.circular(14)),
-            child: Icon(file == null ? Icons.upload_file_outlined : Icons.description_outlined, color: colors.onPrimaryContainer),
+            child: Icon(Icons.description_outlined, color: colors.onPrimaryContainer),
           ),
           const SizedBox(width: 12),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(file == null ? 'Choose a file' : p.basename(file.path),
+            Text(p.basename(file.path),
               maxLines: 2, overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 3),
-            Text(file == null ? 'Documents, images, video and more' : _formatBytes(pickedSize ?? 0),
+            Text(_formatBytes(pickedSize ?? 0),
               style: TextStyle(color: colors.onSurfaceVariant)),
           ])),
-          if (file != null) IconButton(tooltip: 'Remove selected file', onPressed: busy ? null : () => setState(() { picked = null; pickedSize = null; }), icon: const Icon(Icons.close)),
+          IconButton(tooltip: 'Remove selected file', onPressed: busy ? null : () => setState(() { picked = null; pickedSize = null; }), icon: const Icon(Icons.close)),
         ]),
         const SizedBox(height: 14),
         OutlinedButton.icon(
           onPressed: busy ? null : choose,
           icon: const Icon(Icons.folder_open_outlined),
-          label: Text(choosing ? 'Opening picker…' : file == null ? 'Browse files' : 'Choose another file'),
+          label: Text(choosing ? 'Opening picker…' : 'Choose another file'),
         ),
       ]),
     );
@@ -809,7 +846,6 @@ class _DashboardState extends State<Dashboard> {
   List<Widget> _receivePage() {
     final colors = Theme.of(context).colorScheme;
     return [
-      _heading('Receive from a device', 'Make this device discoverable and approve incoming transfers.'),
       Container(
         padding: const EdgeInsets.all(22),
         decoration: BoxDecoration(
@@ -830,7 +866,7 @@ class _DashboardState extends State<Dashboard> {
               Text(deviceName,
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(height: 4),
-              Text(receiving ? 'Visible to nearby devices. Waiting for a transfer.' : 'Receiver is off. Start receiving to appear nearby.'),
+              Text(receiving ? 'Discoverable' : 'Offline'),
             ])),
           ]),
           const SizedBox(height: 20),
@@ -846,10 +882,6 @@ class _DashboardState extends State<Dashboard> {
         SelectableText(destination?.path ?? 'Storage is loading…'),
         const SizedBox(height: 12),
         OutlinedButton.icon(onPressed: busy ? null : pickDestination, icon: const Icon(Icons.folder_open_outlined), label: const Text('Change save folder')),
-        if (savedNotice != null) ...[
-          const SizedBox(height: 12),
-          _notice(savedNotice!, Icons.check_circle_outline),
-        ],
       ]),
     ];
   }
@@ -863,12 +895,10 @@ class _DashboardState extends State<Dashboard> {
         ]),
         if (addresses.isEmpty) Text(scanning ? 'Checking network…' : 'No local IPv4 address found. Connect to a local network.'),
         for (final address in addresses) _copyRow(address, 'IP address'),
-        const Divider(height: 26),
-        Text('Device name', style: TextStyle(color: colors.onSurfaceVariant)),
-        const SizedBox(height: 7),
-        Text(deviceName, style: const TextStyle(fontWeight: FontWeight.w700)),
-        const SizedBox(height: 8),
-        const Text('Your encryption keys are generated in the background. Compare the security code with the sender and approve only connections you recognize.'),
+        if (page == 0) ...[
+          const Divider(height: 20),
+          _copyRow(deviceName, 'device name'),
+        ],
       ]);
   }
 
@@ -898,7 +928,7 @@ class _DashboardState extends State<Dashboard> {
       (query.isEmpty || '${item.question} ${item.answer} ${item.category}'.toLowerCase().contains(query))
     ).toList();
     return [
-      _heading('Settings', 'Personalize FlowDrop, manage storage and troubleshoot connections.'),
+      _heading('Settings'),
       _panel(title: 'Appearance', icon: Icons.palette_outlined, children: [
         Wrap(spacing: 8, runSpacing: 8, children: [
           for (final option in Appearance.values) ChoiceChip(
@@ -912,22 +942,20 @@ class _DashboardState extends State<Dashboard> {
             onSelected: (_) => widget.onThemeChange(option),
           ),
         ]),
-        const SizedBox(height: 8),
-        const Text('Automatic follows your system. Black uses a pure black background.'),
       ]),
       const SizedBox(height: 14),
       _panel(title: 'Your device', icon: Icons.devices_outlined, children: [
-        _copyRow(deviceName, 'device name'),
-        OutlinedButton.icon(onPressed: busy ? null : regenerateName, icon: const Icon(Icons.shuffle_rounded), label: const Text('Generate new name')),
-        const SizedBox(height: 8),
-        const Text('The name stays the same until you generate another. It is not proof of identity.'),
+        Row(children: [
+          Expanded(child: SelectableText(deviceName, style: const TextStyle(fontWeight: FontWeight.w700))),
+          IconButton(tooltip: 'Edit name', onPressed: busy ? null : editDeviceName, icon: const Icon(Icons.edit_outlined)),
+          IconButton(tooltip: 'Generate new name', onPressed: busy ? null : regenerateName, icon: const Icon(Icons.shuffle_rounded)),
+        ]),
       ]),
       const SizedBox(height: 14),
       _panel(title: 'Storage & history', icon: Icons.folder_outlined, children: [
         SelectableText(destination?.path ?? 'Default app folder'),
         OutlinedButton.icon(onPressed: busy ? null : pickDestination, icon: const Icon(Icons.folder_open_outlined), label: const Text('Change save folder')),
         OutlinedButton.icon(onPressed: history.isEmpty || busy ? null : clearHistory, icon: const Icon(Icons.delete_outline), label: const Text('Clear history')),
-        const Text('Clearing history does not delete your files.'),
       ]),
       const SizedBox(height: 14),
       _panel(title: 'Network check', icon: Icons.health_and_safety_outlined, children: [
@@ -1005,30 +1033,25 @@ class _DashboardState extends State<Dashboard> {
   }
 
   List<Widget> _historyPage() => [
-    _heading('Received history', 'Completed incoming transfers, saved on this device.'),
+    _heading('Received history'),
     if (historyWarning != null) ...[_notice(historyWarning!, Icons.warning_amber_outlined), const SizedBox(height: 12)],
     if (history.isEmpty) _panel(icon: Icons.history_rounded, title: 'No received files yet', children: [
-      const Text('Files appear here only after they have been saved successfully.'),
-      const SizedBox(height: 12),
+
       FilledButton(onPressed: () => navigate(1), child: const Text('Go to Receive')),
     ]),
     for (final record in history) Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: _panel(children: [
-        ExpansionTile(
+        ListTile(
           leading: const Icon(Icons.description_outlined),
           title: Text(record.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-          subtitle: Text('${_formatBytes(record.size)} · From ${record.sender}'),
-          tilePadding: EdgeInsets.zero,
-          childrenPadding: const EdgeInsets.only(bottom: 8),
-          children: [
-            Align(alignment: Alignment.centerLeft, child: Text('Received: ${record.receivedAt.toLocal().toString().split('.')[0]}')),
-            const SizedBox(height: 8),
-            Align(alignment: Alignment.centerLeft, child: SelectableText('Sender IP: ${record.address}')),
-            const SizedBox(height: 8),
-            const Align(alignment: Alignment.centerLeft, child: Text('Saved location')),
-            _copyRow(record.path, 'file path'),
-          ],
+          subtitle: Text('${_formatBytes(record.size)} · ${record.sender}'),
+          contentPadding: EdgeInsets.zero,
+          onTap: () => openHistoryFile(record),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            IconButton(tooltip: 'Open file', onPressed: () => openHistoryFile(record), icon: const Icon(Icons.open_in_new)),
+            IconButton(tooltip: 'Details', onPressed: () => showFileDetails(record), icon: const Icon(Icons.info_outline)),
+          ]),
         ),
       ]),
     ),
@@ -1060,6 +1083,45 @@ class _DashboardState extends State<Dashboard> {
       ],
     ]);
   }
+}
+
+class DeviceNameDialog extends StatefulWidget {
+  const DeviceNameDialog({super.key, required this.initialName});
+  final String initialName;
+  @override
+  State<DeviceNameDialog> createState() => _DeviceNameDialogState();
+}
+
+class _DeviceNameDialogState extends State<DeviceNameDialog> {
+  final form = GlobalKey<FormState>();
+  late final TextEditingController controller = TextEditingController(text: widget.initialName);
+  @override
+  void dispose() { controller.dispose(); super.dispose(); }
+
+  void save() {
+    if (form.currentState!.validate()) Navigator.pop(context, controller.text.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Edit device name'),
+    content: Form(key: form, child: TextFormField(
+      controller: controller, autofocus: true, maxLength: 48,
+      decoration: const InputDecoration(labelText: 'Device name'),
+      textInputAction: TextInputAction.done,
+      onFieldSubmitted: (_) => save(),
+      validator: (value) {
+        final name = value?.trim() ?? '';
+        if (name.isEmpty) return 'Enter a name';
+        if (name.length > 48 || RegExp(r'[\x00-\x1f\x7f]').hasMatch(name)) return 'Use up to 48 characters without control characters';
+        return null;
+      },
+    )),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+      FilledButton(onPressed: save, child: const Text('Save')),
+    ],
+  );
 }
 
 class ConnectionApprovalDialog extends StatefulWidget {
@@ -1100,14 +1162,14 @@ class _ConnectionApprovalDialogState extends State<ConnectionApprovalDialog> {
       content: Column(mainAxisSize: MainAxisSize.min, children: [
         Text(prompt.deviceName, style: const TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 12),
-        const Text('Compare the entire code on both devices. No typing is required.',
+        const Text('Compare the entire code on both devices.',
           textAlign: TextAlign.center),
         const SizedBox(height: 16),
         SelectableText(prompt.code, textAlign: TextAlign.center,
           style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, letterSpacing: 1,
             color: Theme.of(context).colorScheme.primary)),
         const SizedBox(height: 12),
-        const Text('Only continue if every group matches and you recognize the other device.',
+        const Text('Approve only if all groups match and you recognize the device.',
           textAlign: TextAlign.center),
       ]),
       actions: [
@@ -1142,7 +1204,7 @@ const _faqs = [
   _Faq('Security', 'How are my files encrypted?',
     'FlowDrop automatically establishes an ephemeral X25519 shared secret, verifies matching security codes on both devices, and uses AES-256-GCM with separate data and acknowledgement keys. Private keys are never transmitted. IP addresses, timing and approximate file sizes remain visible. Stored files are not encrypted by FlowDrop. This preview has not been independently security-audited.'),
   _Faq('Files', 'Where is my received-file history?',
-    'Tap the history button at the top. Expand a received file to see its sender, time, size and saved path. Clearing history in Settings leaves the files untouched.'),
+    'Tap History, then tap a filename to open it. Use Details to view the sender, time, size and saved path. Clearing history in Settings leaves the files untouched.'),
   _Faq('Files', 'Where are received files saved?',
     'The receive screen shows your current save folder. Choose Change save folder before starting a session. On Android, folder access depends on the device and file picker; the default can be an app-private location.'),
   _Faq('Files', 'Why did a large transfer stop?',
