@@ -1,27 +1,29 @@
 # FlowDrop
 
-Direct, offline sharing of files, photos and text over a reachable local network (Wi-Fi, Ethernet or hotspot). No account or cloud relay.
+Direct, offline sharing of files, photos and text on a reachable local network (Wi-Fi, Ethernet or hotspot). No account or cloud relay.
 
-## Encrypted preview (v0.2.1)
+## Preview v0.3.0
 
-New in this release: redesigned Send and Receive screens, a persistent light/dark theme, individual IP and pairing key copy controls, a searchable FAQ with categories, and a TCP reachability test. The encrypted transfer protocol has not changed.
+Get the Windows x64 installer and Android APK from [Releases](https://github.com/Madhu020907/FLOWDROP/releases). See [GitHub Actions](https://github.com/Madhu020907/FLOWDROP/actions) for build status. Windows uses an unsigned installer, Android uses test signing.
 
-Download the Windows x64 installer or Android APK from [Releases](https://github.com/Madhu020907/FLOWDROP/releases) when both build jobs finish. See [GitHub Actions](https://github.com/Madhu020907/FLOWDROP/actions) for build status. The Windows installer is unsigned and the Android preview uses test signing.
+1. Update **both** devices to v0.3.0. The new handshake is incompatible with older releases.
+2. On the receiver, open Receive and select Start receiving. Keep the app open.
+3. On the sender, select a file/photo or enter text. Nearby FlowDrop receivers are automatically discovered over local UDP broadcast/multicast.
+4. Select a receiver and Send. After ten seconds without a result, a highlighted manual connection link below the file lets you enter the receiver's displayed IPv4 address.
+5. Compare the security code on both screens. If all groups match and you recognize the other device, approve on both. **No encryption key needs to be entered.**
+6. The sender streams the encrypted file, and the receiver saves it in its chosen folder and returns an authenticated acknowledgement. A fresh secure session is negotiated for each transfer.
 
-1. Install the preview on the two devices.
-2. On the receiver, select Receive and Start receiving.
-3. Share the displayed IPv4 address and full random pairing key privately with the sender.
-4. On the sender, enter those details, choose a file or enter text, and send.
-5. The receiver stores the file in its displayed save folder and sends an authenticated acknowledgement.
-6. Stop and start receiving before each new transfer to generate a fresh key.
-
-Keep both applications open. Use a trusted private LAN. Do not forward TCP port 53317 on a router.
+Allow local-network access if Android asks, and allow FlowDrop on a trusted private Windows network. TCP 53317 carries transfers and UDP 53318 carries discovery. Do not forward either port to the internet. Guest network isolation, VPNs, firewalls and broadcast restrictions may prevent discovery; use the manual IP option when the two devices are reachable.
 
 ## Security model
 
-Each receive session creates a cryptographically random 256-bit one-time pairing secret. The sender uses a fresh 256-bit salt and HMAC-SHA-256 to derive independent data and acknowledgement keys. AES-256-GCM authenticates encrypted metadata and each ordered 1 MiB data chunk using a unique sequence-number nonce under the per-transfer key. The receiver rejects truncated, reordered or tampered frames; it saves to a temporary file and publishes only after receiving the declared size. The acknowledgement is separately authenticated. The pairing key is not sent over the network.
+Discovery requests carry a fresh random challenge. Receivers respond only while listening and available, using the sender's UDP source address. Device names and IP addresses are not authenticated by discovery. There is no IP-range scanning.
 
-This is application-layer authenticated encryption, not HTTPS. IP addresses, timing and approximate sizes remain visible. Share the key over a trusted channel, never in public; anyone with the key can send a file. This preview has not received an independent security audit, and denial-of-service is not prevented. Files at rest use the operating system's storage protections, not FlowDrop encryption.
+The connection uses ephemeral X25519 key agreement, with both public keys, fresh nonces, and device names bound into a domain-separated HMAC-SHA-256 session derivation. An 80-bit comparison fingerprint is shown on both devices; **compare every group** before approving. This detects an active intermediary if the codes are properly compared. The sender and receiver exchange distinct authenticated confirmation proofs. The shared session secret/private keys are never transmitted.
+
+The transport derives independent data and acknowledgement keys using fresh salts, encrypts and authenticates metadata and ordered 1 MiB chunks with AES-256-GCM and unique sequence-number nonces. The receiver rejects truncated or tampered frames, saves to a temporary file and publishes only after receiving the declared size. The acknowledgement is separately authenticated. Receiver approval is required and the session is single-use.
+
+This uses application-layer encryption over LAN TCP, not HTTPS. Device names, addresses, timing and approximate transfer sizes remain visible. Do not trust a device based on its advertised name alone. The preview has not received an independent security audit; use trusted private networks and verify the full displayed code. Stored files use operating-system storage protections, not FlowDrop encryption.
 
 ## Build locally
 
@@ -36,16 +38,17 @@ flutter test
 flutter run
 ```
 
-GitHub Actions builds an APK and a Windows installer and publishes the preview after both jobs succeed.
+The CI workflow includes the Android file-picker SDK compatibility patch, builds and tests both platforms and publishes an APK and Windows installer after both jobs succeed.
 
 ## Project layout
 
-- `lib/main.dart`: Material UI, send/receive, progress, diagnostics and FAQs
-- `lib/transfer.dart`: bounded-memory encrypted transport
-- `test/transfer_test.dart`: encryption, tamper and local round-trip tests
-- `packaging/`: platform runner preparation and Windows installer
-- `flowdrop.py`: historical unencrypted prototype, incompatible with v0.2.1; do not use for sensitive transfers
+- `lib/main.dart`: responsive Material UI, saved dark mode, nearby-device selection, manual-link fallback, approval dialogs and searchable FAQs
+- `lib/discovery.dart`: bounded UDP discovery and receiving announcements
+- `lib/transfer.dart`: ephemeral key agreement, approval and bounded-memory encrypted transport
+- `test/`: protocol, discovery, transfer and widget tests
+- `packaging/`: platform setup, Android local-network permission bridge and Windows installer
+- `flowdrop.py`: historical incompatible, unencrypted prototype; do not use for sensitive transfers
 
 ## Limitations and roadmap
 
-Manual IPv4 pairing only, one file or text message per transfer. Android file picking may use a temporary file copy and app-private receiving storage. Device discovery, folder transfers, resume, native iOS/macOS/Linux validation and large-file stress testing are future work. There is no enforced small-file limit in the protocol; the practical limit depends on OS storage and networking. Not yet tested with 100 GB files, or across physical Android/Windows devices.
+One file or text message per transfer. The receiver must be listening, and broadcast/multicast discovery depends on actual network and firewall conditions. Android file picking may create a temporary file copy and receiving storage can be app-private. Folder transfers, resume, OS-level background transfer, iOS/macOS/Linux packages and physical device testing are future work. The application has not been independently security-audited or benchmarked at 100 GB.
