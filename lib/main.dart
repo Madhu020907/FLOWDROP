@@ -13,6 +13,7 @@ import 'transfer.dart';
 import 'discovery.dart';
 import 'local_state.dart';
 import 'open_received.dart';
+import 'file_drop_zone.dart';
 
 typedef DeviceScanner = Future<void> Function(void Function(NearbyDevice) onDevice);
 
@@ -167,7 +168,7 @@ class _DashboardState extends State<Dashboard> {
   final List<ReceivedFile> history = [];
   bool loading = false;
   String? historyWarning;
-  int page = 0, lastSharePage = 0;
+  int page = 0, lastMainPage = 0;
   String faqCategory = 'All';
   ShareKind shareKind = ShareKind.file;
 
@@ -193,7 +194,7 @@ class _DashboardState extends State<Dashboard> {
   void navigate(int value) {
     setState(() {
       page = value;
-      if (value < 2) lastSharePage = value;
+      if (value < 3) lastMainPage = value;
     });
     if (value == 0 && (widget.initializeNative || widget.deviceScanner != null) && !busy) scanDevices();
   }
@@ -445,6 +446,33 @@ class _DashboardState extends State<Dashboard> {
     finally { if (mounted) { setState(() => choosing = false); if (picked != null && nearby.isEmpty) scanDevices(); } }
   }
 
+  Future<void> selectDroppedFiles(List<String> paths) async {
+    if (busy || page != 0 || shareKind != ShareKind.file) return;
+    setState(() => choosing = true);
+    try {
+      final file = await validateDroppedFile(paths);
+      final size = await file.length();
+      if (mounted && page == 0 && shareKind == ShareKind.file) {
+        setState(() {
+          picked = file;
+          pickedSize = size;
+          status = 'Ready to transfer.';
+          problem = false;
+          filename = '';
+        });
+      }
+    } on FormatException catch (error) {
+      notify(error.message);
+    } catch (_) {
+      notify('Could not access the dropped file.');
+    } finally {
+      if (mounted) {
+        setState(() => choosing = false);
+        if (page == 0 && picked != null && nearby.isEmpty) scanDevices();
+      }
+    }
+  }
+
   Future<void> pickDestination() async {
     if (busy) return;
     try {
@@ -579,6 +607,7 @@ class _DashboardState extends State<Dashboard> {
   static const _destinations = [
     NavigationDestination(icon: Icon(Icons.north_east_rounded), label: 'Send'),
     NavigationDestination(icon: Icon(Icons.south_west_rounded), label: 'Receive'),
+    NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Settings'),
   ];
 
   @override
@@ -589,8 +618,8 @@ class _DashboardState extends State<Dashboard> {
       final desktop = constraints.maxWidth >= 960;
       return Scaffold(
         appBar: AppBar(
-          leading: page >= 2 ? IconButton(tooltip: 'Back', onPressed: () => navigate(lastSharePage), icon: const Icon(Icons.arrow_back_rounded)) : null,
-          titleSpacing: page >= 2 ? 0 : 20,
+          leading: page == 3 ? IconButton(tooltip: 'Back', onPressed: () => navigate(lastMainPage), icon: const Icon(Icons.arrow_back_rounded)) : null,
+          titleSpacing: page == 3 ? 0 : 20,
           title: Row(mainAxisSize: MainAxisSize.min, children: [
             Container(
               width: 38, height: 38,
@@ -608,18 +637,17 @@ class _DashboardState extends State<Dashboard> {
               child: Tooltip(message: 'Encrypted transfers', child: Icon(Icons.lock_outline, size: 20, color: colors.primary)),
             ),
             IconButton(tooltip: 'History', onPressed: () => navigate(3), icon: const Icon(Icons.history_rounded)),
-            IconButton(tooltip: 'Settings', onPressed: () => navigate(2), icon: const Icon(Icons.settings_outlined)),
             const SizedBox(width: 12),
           ],
         ),
-        bottomNavigationBar: desktop || page >= 2 ? null : NavigationBar(
+        bottomNavigationBar: desktop || page == 3 ? null : NavigationBar(
           selectedIndex: page, destinations: _destinations,
           onDestinationSelected: navigate,
         ),
         body: SafeArea(
           top: false,
           child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            if (desktop && page < 2) ...[
+            if (desktop && page < 3) ...[
               NavigationRail(
                 extended: true,
                 backgroundColor: colors.surfaceContainerLow,
@@ -629,6 +657,7 @@ class _DashboardState extends State<Dashboard> {
                 destinations: const [
                   NavigationRailDestination(icon: Icon(Icons.north_east_rounded), label: Text('Send')),
                   NavigationRailDestination(icon: Icon(Icons.south_west_rounded), label: Text('Receive')),
+                  NavigationRailDestination(icon: Icon(Icons.settings_outlined), label: Text('Settings')),
                 ],
               ),
               VerticalDivider(width: 1, color: colors.outlineVariant),
@@ -641,7 +670,7 @@ class _DashboardState extends State<Dashboard> {
                     key: ValueKey(page),
                     padding: EdgeInsets.symmetric(horizontal: desktop ? 32 : 16, vertical: 16),
                     children: [
-                      if (page == 0) ..._sendPage(),
+                      if (page == 0) ..._sendPage(desktop),
                       if (page == 1) ..._receivePage(),
                       if (page == 2) ..._settingsPage(),
                       if (page == 3) ..._historyPage(),
@@ -691,7 +720,7 @@ class _DashboardState extends State<Dashboard> {
     );
   }
 
-  List<Widget> _sendPage() => [
+  List<Widget> _sendPage(bool desktop) => [
     if (receiving) ...[
       _notice('Receiving is active. Stop receiving before you send.', Icons.info_outline),
       const SizedBox(height: 12),
@@ -708,7 +737,7 @@ class _DashboardState extends State<Dashboard> {
       ),
       const SizedBox(height: 16),
       if (shareKind == ShareKind.file)
-        _fileSelection()
+        _fileSelector(desktop)
       else
         TextField(
           controller: message, enabled: !busy, minLines: 3, maxLines: 7,
@@ -798,6 +827,20 @@ class _DashboardState extends State<Dashboard> {
         }, child: const Text('Back to nearby devices')),
       ],
     ]);
+  }
+
+  Widget _fileSelector(bool desktop) {
+    // Use native Windows drops even when the window is narrow. Desktop
+    // widget tests can exercise the selection callback without native events.
+    final native = widget.initializeNative && Platform.isWindows;
+    if (!native && !(desktop && !widget.initializeNative)) return _fileSelection();
+    return FileDropZone(
+      enabled: !busy,
+      nativeDrop: native,
+      hasFile: picked != null,
+      onFiles: selectDroppedFiles,
+      child: _fileSelection(),
+    );
   }
 
   Widget _fileSelection() {
@@ -928,7 +971,6 @@ class _DashboardState extends State<Dashboard> {
       (query.isEmpty || '${item.question} ${item.answer} ${item.category}'.toLowerCase().contains(query))
     ).toList();
     return [
-      _heading('Settings'),
       _panel(title: 'Appearance', icon: Icons.palette_outlined, children: [
         Wrap(spacing: 8, runSpacing: 8, children: [
           for (final option in Appearance.values) ChoiceChip(
