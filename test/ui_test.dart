@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flowdrop/main.dart';
@@ -5,16 +6,19 @@ import 'package:flowdrop/discovery.dart';
 import 'package:flowdrop/transfer.dart';
 import 'package:flowdrop/local_state.dart';
 import 'package:flowdrop/open_received.dart';
+import 'package:flowdrop/file_drop_zone.dart';
 
 void main() {
-  testWidgets('all four themes and top settings navigation work', (tester) async {
+  testWidgets('all four themes and settings tab work', (tester) async {
     await tester.pumpWidget(const FlowDrop(loadLocalSettings: false));
     await tester.pumpAndSettle();
     expect(find.text('Browse files'), findsOneWidget);
-    final settings = find.byTooltip('Settings');
+    final settings = find.text('Settings');
     await tester.tap(settings);
     await tester.pumpAndSettle();
     expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Send'), findsOneWidget);
+    expect(find.text('Receive'), findsOneWidget);
     await tester.tap(find.text('Dark'));
     await tester.pumpAndSettle();
     expect(Theme.of(tester.element(settings)).brightness, Brightness.dark);
@@ -27,8 +31,6 @@ void main() {
     await tester.tap(find.text('Automatic'));
     await tester.pumpAndSettle();
     expect(tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode, ThemeMode.system);
-    await tester.tap(find.byTooltip('Back'));
-    await tester.pumpAndSettle();
     await tester.tap(find.text('Receive'));
     await tester.pumpAndSettle();
     expect(find.text('Start receiving'), findsOneWidget);
@@ -64,7 +66,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(const FlowDrop(loadLocalSettings: false));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
     await tester.enterText(find.widgetWithText(TextField, 'Search FAQs'), 'firewall');
@@ -148,7 +150,7 @@ void main() {
   testWidgets('custom device name can be edited and displayed', (tester) async {
     await tester.pumpWidget(const FlowDrop(loadLocalSettings: false));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Edit name'));
     await tester.pumpAndSettle();
@@ -156,8 +158,6 @@ void main() {
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     expect(find.text('My laptop'), findsOneWidget);
-    await tester.tap(find.byTooltip('Back'));
-    await tester.pumpAndSettle();
     await tester.tap(find.text('Receive'));
     await tester.pumpAndSettle();
     expect(find.text('My laptop'), findsWidgets);
@@ -179,6 +179,46 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Saved location'), findsOneWidget);
     expect(find.text(record.path), findsOneWidget);
+  });
+
+  testWidgets('desktop settings stays alongside Send and Receive', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const FlowDrop(loadLocalSettings: false));
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationRail), findsOneWidget);
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Appearance'), findsOneWidget);
+    expect(tester.widget<NavigationRail>(find.byType(NavigationRail)).selectedIndex, 2);
+    await tester.tap(find.byTooltip('History'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(find.text('Appearance'), findsOneWidget);
+  });
+
+  testWidgets('desktop drop selects file without sending it automatically', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final dir = Directory.systemTemp.createTempSync('flowdrop-drop-test');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/sample.png')..writeAsBytesSync([1, 2, 3]);
+    await tester.pumpWidget(const FlowDrop(loadLocalSettings: false));
+    await tester.pumpAndSettle();
+    expect(find.text('Drop file here'), findsOneWidget);
+    final zone = tester.widget<FileDropZone>(find.byType(FileDropZone));
+    await tester.runAsync(() => zone.onFiles([file.path]));
+    await tester.pumpAndSettle();
+    expect(find.text('sample.png'), findsOneWidget);
+    expect(find.text('3 B'), findsOneWidget);
+    await tester.tap(find.byTooltip('Remove selected file'));
+    await tester.pumpAndSettle();
+    expect(find.text('Drop file here'), findsOneWidget);
   });
 
 }
