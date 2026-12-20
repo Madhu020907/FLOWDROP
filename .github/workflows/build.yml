@@ -86,9 +86,9 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.1
+          tag_name: v0.4.2
           target_commitish: ${{ github.sha }}
-          name: FlowDrop 0.4.1 encrypted preview
+          name: FlowDrop 0.4.2 encrypted preview
           prerelease: true
           body: |
             Preview builds: Windows x64 unsigned installer and Android test-signed APK.
@@ -96,7 +96,8 @@ jobs:
             Nearby UDP discovery, ten-second highlighted manual IP fallback, and automatic X25519 key agreement with two-sided approval. No typed pairing secret.
             Persistent random device names, one-tap nearby sending after connection approval, received-file history, four theme modes, and unified Settings with FAQs.
             Compact interface, editable device names, and open saved history files with installed viewers.
-            Compatible with v0.3.0 and v0.4.0. Not security-audited or benchmarked for 100 GB.
+            Settings beside Send and Receive. Windows drag-and-drop file selection without loading contents into memory.
+            Compatible with v0.3.0, v0.4.0 and v0.4.1. Not security-audited or benchmarked for 100 GB.
           files: |
             release/FlowDrop-Android.apk
             release/FlowDrop-Setup-Windows-x64.exe
