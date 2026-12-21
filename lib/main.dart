@@ -156,7 +156,8 @@ class _FlowDropState extends State<FlowDrop> {
     theme: _theme(Brightness.light),
     darkTheme: _theme(Brightness.dark),
     themeMode: _mode,
-    builder: (_, child) => LanguageScope(language: _language, child: child!),
+    builder: (_, child) => LanguageScope(language: _language, child: Directionality(
+      textDirection: _language.isRtl ? TextDirection.rtl : TextDirection.ltr, child: child!)),
     home: Dashboard(
       appearance: _appearance, onThemeChange: _changeTheme, sender: widget.sender,
       language: _language, onLanguageChange: _changeLanguage, batchSender: widget.batchSender, receiverFactory: widget.receiverFactory,
@@ -203,6 +204,9 @@ class _DashboardState extends State<Dashboard> {
   String filename = '';
   int transferred = 0, total = 0;
   DateTime? transferStarted;
+  final activityScroll = ScrollController();
+  int activityIndex = -1;
+  bool activityActive = false;
   bool sending = false, starting = false, choosing = false, checking = false;
   bool scanning = false, problem = false;
   bool deviceScanning = false, scanFinished = false, manualConnection = false;
@@ -242,7 +246,7 @@ class _DashboardState extends State<Dashboard> {
   void navigate(int value) {
     if (value != page) {
       setState(() {
-        if (page == 1 && value != 1) { activity.clear(); filename = ''; }
+        if (page == 1 && value != 1) { activity.clear(); activityIndex = -1; activityActive = false; filename = ''; }
         page = value;
         receiveRequested = value == 1;
         if (value < 3) lastMainPage = value;
@@ -470,26 +474,74 @@ class _DashboardState extends State<Dashboard> {
     if (mounted) setState(() {
       status = text;
       problem = failed;
+      if (failed || text.startsWith('Transfer complete.') || text == 'Receiver stopped.') {
+        activityActive = false;
+      }
     });
   }
 
   void receiverMessage(String text) => report(text, failed: text.startsWith('Receive failed'));
 
+  // Both ends know the complete manifest before data starts flowing. This
+  // lets the overall bar and ETA include files still waiting their turn.
+  void beginActivity(List<({String name, int size})> items, {required bool incoming}) {
+    if (!mounted) return;
+    setState(() {
+      activity
+        ..clear()
+        ..addAll(items.map((item) => _ActivityFile(item.name, item.size, 0)));
+      activityIndex = -1;
+      activityActive = true;
+      transferStarted = null;
+      transferred = total = 0;
+      filename = '';
+      problem = false;
+      status = incoming ? 'Receiving…' : 'Connecting securely…';
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && activityScroll.hasClients) activityScroll.jumpTo(0);
+    });
+  }
+
   void updateProgress(int done, int length, String name) {
-    if (mounted) setState(() {
-      if (done == 0 && receiving && (status == 'Transfer complete.' || problem)) {
-        activity.clear(); status = 'Receiving…'; problem = false;
+    if (!mounted) return;
+    var advance = false;
+    setState(() {
+      // Support the injected single-file test sender, which can report only
+      // its final byte count, and older callback implementations.
+      if (!activityActive) {
+        activity.clear(); activityIndex = -1;
+        activityActive = true; transferStarted = null; problem = false;
       }
-      if (done == 0 || activity.isEmpty || activity.last.name != name) {
+      if (activityIndex < 0 || done == 0) {
+        activityIndex++;
+        advance = true;
+      }
+      if (activityIndex >= activity.length) {
         activity.add(_ActivityFile(name, length, done));
-        transferStarted = DateTime.now();
       } else {
-        activity.last.done = done;
-        activity.last.total = length;
+        final item = activity[activityIndex];
+        if (item.name != name) {
+          activity[activityIndex] = _ActivityFile(name, length, done);
+        } else {
+          item.done = done;
+          item.total = length;
+        }
       }
-      transferred = done;
-      total = length;
-      filename = name;
+      transferStarted ??= DateTime.now();
+      filename = name; transferred = done; total = length;
+      status = sending ? 'Sending…' : 'Receiving…';
+    });
+    // Follow a newly started file, but don't fight manual scrolling every
+    // time another network chunk arrives.
+    if (advance) WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !activityScroll.hasClients) return;
+      final scroll = activityScroll.position;
+      final end = (activityIndex + 1) * 52.0;
+      if (end > scroll.pixels + scroll.viewportDimension) {
+        final target = (end - scroll.viewportDimension).clamp(0.0, scroll.maxScrollExtent).toDouble();
+        activityScroll.jumpTo(target);
+      }
     });
   }
 
@@ -577,7 +629,7 @@ class _DashboardState extends State<Dashboard> {
       return;
     }
     setState(() {
-      sending = true; filename = ''; transferred = total = 0; activity.clear();
+      sending = true; filename = ''; transferred = total = 0; activity.clear(); activityIndex = -1; activityActive = false;
       transferStarted = null; problem = false; status = 'Connecting securely…';
     });
     try {
@@ -595,6 +647,7 @@ class _DashboardState extends State<Dashboard> {
             size: await selected.file.length(), openStream: selected.file.openRead));
         }
       }
+      beginActivity(items.map((item) => (name: item.name, size: item.size)).toList(), incoming: false);
       if (items.length == 1) {
         final item = items.single;
         await (widget.sender ?? sendTransfer)(address: address, deviceName: deviceName,
@@ -645,7 +698,7 @@ class _DashboardState extends State<Dashboard> {
           break;
         }
         setState(() {
-          activity.clear(); filename = ''; transferred = total = 0; transferStarted = null;
+          activity.clear(); activityIndex = -1; activityActive = false; filename = ''; transferred = total = 0; transferStarted = null;
         });
         void onProgress(int done, int length, String name) {
           if (mounted && page == 1 && receiveRequested) updateProgress(done, length, name);
@@ -656,7 +709,10 @@ class _DashboardState extends State<Dashboard> {
         final handle = widget.receiverFactory?.call(folder, onProgress, onMessage,
           deviceName, approveConnection, recordReceived) ??
           Receiver(directory: folder, progress: onProgress, onMessage: onMessage,
-            deviceName: deviceName, approve: approveConnection, onReceived: recordReceived);
+            deviceName: deviceName, approve: approveConnection, onReceived: recordReceived,
+            onPlan: (items) {
+              if (mounted && page == 1 && receiveRequested) beginActivity(items, incoming: true);
+            });
         receiver = handle;
         await handle.start();
         if (!mounted) { await handle.stop(); return; }
@@ -727,7 +783,7 @@ class _DashboardState extends State<Dashboard> {
     receiver?.stop();
     scanDeadline?.cancel();
     scanGeneration++;
-    ip.dispose(); message.dispose(); faqSearch.dispose(); probeIp.dispose();
+    ip.dispose(); message.dispose(); faqSearch.dispose(); probeIp.dispose(); activityScroll.dispose();
     super.dispose();
   }
 
@@ -748,7 +804,7 @@ class _DashboardState extends State<Dashboard> {
           leading: page == 3 ? IconButton(tooltip: tr(context, 'Back'), onPressed: () => navigate(lastMainPage), icon: const Icon(Icons.arrow_back_rounded)) : null,
           titleSpacing: page == 3 ? 0 : 20,
           title: Row(mainAxisSize: MainAxisSize.min, children: [
-            const FlowDropMark(),
+            const FlowDropMark(size: 28),
             const SizedBox(width: 10),
             AppText('FlowDrop', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
           ]),
@@ -1076,6 +1132,24 @@ class _DashboardState extends State<Dashboard> {
     );
   }
 
+  Widget _settingsSection({required String title, required IconData icon, required List<Widget> children}) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: colors.outlineVariant)),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        key: PageStorageKey<String>('settings-$title'), maintainState: true,
+        leading: Icon(icon, color: colors.primary),
+        title: AppText(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+        shape: const Border(), collapsedShape: const Border(),
+        childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      ),
+    );
+  }
+
   List<Widget> _settingsPage() {
     final colors = Theme.of(context).colorScheme;
     final query = faqSearch.text.trim().toLowerCase();
@@ -1084,7 +1158,7 @@ class _DashboardState extends State<Dashboard> {
       (query.isEmpty || '${item.question} ${item.answer} ${item.category} ${tr(context, item.question)} ${tr(context, item.answer)} ${tr(context, item.category)}'.toLowerCase().contains(query))
     ).toList();
     return [
-      _panel(title: 'Appearance', icon: Icons.palette_outlined, children: [
+      _settingsSection(title: 'Appearance', icon: Icons.palette_outlined, children: [
         Wrap(spacing: 8, runSpacing: 8, children: [
           for (final option in Appearance.values) ChoiceChip(
             label: AppText(switch (option) {
@@ -1099,7 +1173,7 @@ class _DashboardState extends State<Dashboard> {
         ]),
       ]),
       const SizedBox(height: 14),
-      _panel(title: 'Your device', icon: Icons.devices_outlined, children: [
+      _settingsSection(title: 'Your device', icon: Icons.devices_outlined, children: [
         Row(children: [
           Expanded(child: SelectableText(deviceName, style: const TextStyle(fontWeight: FontWeight.w700))),
           IconButton(tooltip: tr(context, 'Edit name'), onPressed: busy ? null : editDeviceName, icon: const Icon(Icons.edit_outlined)),
@@ -1107,7 +1181,7 @@ class _DashboardState extends State<Dashboard> {
         ]),
       ]),
       const SizedBox(height: 14),
-      _panel(title: 'Language', icon: Icons.language_rounded, children: [
+      _settingsSection(title: 'Language', icon: Icons.language_rounded, children: [
         DropdownButton<AppLanguage>(
           isExpanded: true, value: widget.language,
           items: AppLanguage.values.map((language) => DropdownMenuItem(value: language, child: Text(language.label))).toList(),
@@ -1115,13 +1189,13 @@ class _DashboardState extends State<Dashboard> {
         ),
       ]),
       const SizedBox(height: 14),
-      _panel(title: 'Storage & history', icon: Icons.folder_outlined, children: [
+      _settingsSection(title: 'Storage & history', icon: Icons.folder_outlined, children: [
         SelectableText(destination?.path ?? 'Default app folder'),
         OutlinedButton.icon(onPressed: busy ? null : pickDestination, icon: const Icon(Icons.folder_open_outlined), label: const AppText('Change save folder')),
         OutlinedButton.icon(onPressed: history.isEmpty || busy ? null : clearHistory, icon: const Icon(Icons.delete_outline), label: const AppText('Clear history')),
       ]),
       const SizedBox(height: 14),
-      _panel(title: 'Network check', icon: Icons.health_and_safety_outlined, children: [
+      _settingsSection(title: 'Network check', icon: Icons.health_and_safety_outlined, children: [
         Row(children: [
           Icon(addresses.isEmpty ? Icons.warning_amber_rounded : Icons.check_circle_outline,
             color: addresses.isEmpty ? colors.error : colors.primary),
@@ -1147,9 +1221,8 @@ class _DashboardState extends State<Dashboard> {
           const SizedBox(height: 10), _notice(probeResult!, Icons.info_outline),
         ],
       ]),
-      const SizedBox(height: 24),
-      AppText('Frequently asked questions', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
-      const SizedBox(height: 12),
+      const SizedBox(height: 14),
+      _settingsSection(title: 'Frequently asked questions', icon: Icons.help_outline, children: [
       TextField(
         controller: faqSearch,
         onChanged: (_) => setState(() {}),
@@ -1192,6 +1265,7 @@ class _DashboardState extends State<Dashboard> {
           ),
         ),
       ),
+      ]),
     ];
   }
 
@@ -1223,15 +1297,56 @@ class _DashboardState extends State<Dashboard> {
   Widget _transferStatus() {
     final colors = Theme.of(context).colorScheme;
     final started = transferStarted;
-    final seconds = started == null ? 0.0 : DateTime.now().difference(started).inMilliseconds / 1000;
-    final speed = seconds > 0 && transferred > 0 ? transferred / seconds : 0.0;
+    final elapsed = started == null ? 0.0 : DateTime.now().difference(started).inMilliseconds / 1000;
+    final allBytes = activity.fold<int>(0, (sum, item) => sum + item.total);
+    final doneBytes = activity.fold<int>(0, (sum, item) => sum + item.done);
+    final speed = elapsed > 0 && doneBytes > 0 ? doneBytes / elapsed : 0.0;
+    final remaining = (allBytes - doneBytes).clamp(0, allBytes);
+    final complete = status.startsWith('Transfer complete.') && !problem;
+    final fraction = allBytes > 0 ? (doneBytes / allBytes).clamp(0.0, 1.0).toDouble()
+      : complete ? 1.0 : activity.isEmpty ? 0.0 : ((activityIndex + 1) / activity.length).clamp(0.0, 1.0).toDouble();
+    final String eta = complete ? tr(context, 'Complete')
+      : problem || !activityActive ? tr(context, 'Not transferring')
+      : remaining == 0 && activityIndex >= 0 ? tr(context, 'Finishing…')
+      : speed > 0 ? _formatEta((remaining / speed).ceil()) : tr(context, 'Estimating…');
+    final rowCount = activity.length > 5 ? 5 : activity.length;
     return _panel(title: 'Transfer activity', icon: Icons.swap_vert_rounded, children: [
-      for (final item in activity) ...[
-        Text(item.name, overflow: TextOverflow.ellipsis, maxLines: 1, style: const TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 6),
-        LinearProgressIndicator(value: item.total == 0 ? 1 : (item.done / item.total).clamp(0.0, 1.0).toDouble(),
-          borderRadius: BorderRadius.circular(6), minHeight: 8),
-        const SizedBox(height: 10),
+      if (activity.isNotEmpty) ...[
+        Row(children: [
+          Expanded(child: AppText('Time remaining', style: const TextStyle(fontWeight: FontWeight.w600))),
+          Text(eta, textDirection: TextDirection.ltr),
+        ]),
+        const SizedBox(height: 8),
+        LinearProgressIndicator(value: complete ? 1.0 : fraction, minHeight: 10,
+          borderRadius: BorderRadius.circular(6), semanticsLabel: tr(context, 'Overall progress')),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: rowCount * 52.0,
+          child: Scrollbar(
+            controller: activityScroll,
+            thumbVisibility: activity.length > 5,
+            child: ListView.builder(
+              controller: activityScroll, primary: false, itemExtent: 52,
+              itemCount: activity.length,
+              itemBuilder: (context, index) {
+                final item = activity[index];
+                return Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 12),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Text(item.name, overflow: TextOverflow.ellipsis, maxLines: 1,
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 6),
+                      LinearProgressIndicator(
+                        value: item.total == 0 ? (complete || index <= activityIndex ? 1.0 : 0.0)
+                          : (item.done / item.total).clamp(0.0, 1.0).toDouble(),
+                        borderRadius: BorderRadius.circular(6), minHeight: 6),
+                    ]),
+                );
+              },
+            ),
+          ),
+        ),
       ],
       if (problem || activity.isEmpty) Row(children: [
         Icon(problem ? Icons.error_outline : Icons.info_outline, color: problem ? colors.error : colors.primary, size: 18),
@@ -1242,13 +1357,24 @@ class _DashboardState extends State<Dashboard> {
         title: const AppText('Details'),
         children: [
           AppText(status),
-          for (final item in activity) Align(alignment: Alignment.centerLeft,
-            child: AppText('${item.name}: ${_formatBytes(item.done)} / ${_formatBytes(item.total)}')),
-          if (speed > 0 && (sending || receiving)) AppText('${_formatBytes(speed.toInt())}/s'),
+          Text('${_formatBytes(doneBytes)} / ${_formatBytes(allBytes)}'),
+          if (filename.isNotEmpty) Text('$filename: ${_formatBytes(transferred)} / ${_formatBytes(total)}',
+            overflow: TextOverflow.ellipsis, maxLines: 1),
+          if (speed > 0 && activityActive) Text('${_formatBytes(speed.toInt())}/s'),
         ],
       )),
     ]);
   }
+
+  String _formatEta(int seconds) {
+    if (seconds < 0) return '—';
+    final hours = seconds ~/ 3600;
+    final minutes = (seconds ~/ 60) % 60;
+    final secs = seconds % 60;
+    String pad(int value) => value.toString().padLeft(2, '0');
+    return hours > 0 ? '$hours:${pad(minutes)}:${pad(secs)}' : '${pad(minutes)}:${pad(secs)}';
+  }
+
 }
 
 class DeviceNameDialog extends StatefulWidget {

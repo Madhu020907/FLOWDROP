@@ -2,11 +2,11 @@
 
 Direct, offline sharing of files, photos and text on a reachable local network (Wi-Fi, Ethernet or hotspot). No account or cloud relay.
 
-## Preview v0.5.1
+## Preview v0.5.2
 
 Get the Windows x64 installer and architecture-specific Android APKs from [Releases](https://github.com/Madhu020907/FLOWDROP/releases). See [GitHub Actions](https://github.com/Madhu020907/FLOWDROP/actions) for build status. Windows uses an unsigned installer, Android uses test signing. Choose arm64-v8a (most modern phones), armeabi-v7a (32-bit ARM), or x86_64 (x86 emulators). Download sizes are recorded by CI; installed size is larger.
 
-1. Update both devices to v0.5.1 for the latest interface. Single-file transfers remain compatible with v0.3.0–v0.4.2; both devices must use v0.5.0 or newer for batches.
+1. Update both devices to v0.5.2 for the latest interface. Single-file transfers remain compatible with v0.3.0–v0.4.2; both devices must use v0.5.0 or newer for batches.
 2. On the receiver, open Receive. Listening starts automatically and stops as soon as you leave the tab, including during active reception. Keep the app open.
 3. On the sender, select files/photos or enter text. Nearby FlowDrop receivers are automatically discovered over local UDP broadcast/multicast.
 4. Tap the receiver’s name to start the transfer immediately. Manual IP transfers still use the Send button. After ten seconds without a result, a highlighted manual connection link below the file lets you enter the receiver's displayed IPv4 address.
@@ -25,7 +25,7 @@ On Windows, drag one or more files or photos from Explorer onto the file area in
 
 ## Settings and history
 
-Settings is a main navigation tab alongside Send and Receive. A random friendly device name is generated once per installation. Edit it or generate a new name in Settings when not sending or receiving. Choose English, Hindi or Telugu interface labels (some technical messages and FAQs remain English). Choose Automatic (system), Light, Dark or Black appearance; change the save folder, run a network check or search FAQs from the same Settings screen. Tap History, then tap a filename or Open file to view it with an installed app. The Details icon shows sender, size, date and location. Common document and media formats are opened directly; Windows locates other types in Explorer instead of launching them. Android grants temporary read-only access to the selected file only. Clear history removes records only, not received files. Transfer activity shows filenames and progress bars; expand Details for status and byte counts. Connection details are collapsed below. Preferences and history are local to the device.
+Settings is a main navigation tab alongside Send and Receive. A random friendly device name is generated once per installation. Edit it or generate a new name in Settings when not sending or receiving. Choose English, Mandarin, Hindi, Spanish, Arabic, French, Bengali, Portuguese, Indonesian, Urdu or Telugu interface labels (some technical messages and FAQs remain English). The first ten follow total native and second-language speaker counts in the 2026 Ethnologue ranking; Telugu is retained for existing users. Settings sections open on demand. Choose Automatic (system), Light, Dark or Black appearance; change the save folder, run a network check or search FAQs from the same Settings screen. Tap History, then tap a filename or Open file to view it with an installed app. The Details icon shows sender, size, date and location. Common document and media formats are opened directly; Windows locates other types in Explorer instead of launching them. Android grants temporary read-only access to the selected file only. Clear history removes records only, not received files. Transfer activity shows a scrollable five-file window, overall byte progress and an estimated remaining time on both sender and receiver. The estimate is based on observed throughput; expand Details for status and byte counts. Connection details are collapsed below. Preferences and history are local to the device.
 
 ## Security model
 

@@ -411,13 +411,14 @@ abstract interface class ReceiverControl {
 
 class Receiver implements ReceiverControl {
   Receiver({required this.directory, required this.progress, required this.onMessage,
-    required this.deviceName, required this.approve, this.onReceived});
+    required this.deviceName, required this.approve, this.onReceived, this.onPlan});
   final Directory directory;
   final Progress progress;
   final void Function(String message) onMessage;
   final String deviceName;
   final PairingApproval approve;
   final Future<void> Function(ReceivedFile record)? onReceived;
+  final void Function(List<({String name, int size})> items)? onPlan;
   HttpServer? _server;
   DiscoveryResponder? _discovery;
   _Session? _pending;
@@ -562,6 +563,7 @@ class Receiver implements ReceiverControl {
       final plain = await open(key, 0, await readFrame(reader, maximum: maxHeader));
       final metadata = jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
       final items = _readManifest(metadata);
+      onPlan?.call(List.unmodifiable(items));
       _removePending();
       var index = 1;
       for (final item in items) {

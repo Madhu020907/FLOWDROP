@@ -20,6 +20,8 @@ void main() {
     expect(find.text('Appearance'), findsOneWidget);
     expect(find.text('Send'), findsOneWidget);
     expect(find.text('Receive'), findsOneWidget);
+    await tester.tap(find.text('Appearance'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Dark'));
     await tester.pumpAndSettle();
     expect(Theme.of(tester.element(settings)).brightness, Brightness.dark);
@@ -70,6 +72,8 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
+    await tester.tap(find.text('Frequently asked questions'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextField, 'Search FAQs'), 'firewall');
     await tester.pumpAndSettle();
     expect(find.text('Windows firewall is blocking FlowDrop'), findsOneWidget);
@@ -145,7 +149,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(sends, 1);
     expect(find.text('Send text'), findsNothing);
-    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
+    expect(find.text('Time remaining'), findsOneWidget);
     expect(find.text('message.txt'), findsOneWidget);
     expect(find.text('Transfer complete. Receiver confirmed that the file was saved.'), findsNothing);
     await tester.tap(find.text('Details'));
@@ -157,6 +162,8 @@ void main() {
     await tester.pumpWidget(const FlowDrop(loadLocalSettings: false));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Your device'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Edit name'));
     await tester.pumpAndSettle();
@@ -265,6 +272,8 @@ void main() {
     await tester.pumpWidget(const FlowDrop(loadLocalSettings: false));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Language'));
     await tester.pumpAndSettle();
     await tester.tap(find.byType(DropdownButton<AppLanguage>));
     await tester.pumpAndSettle();

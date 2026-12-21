@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 
 enum AppLanguage {
-  english('English'), hindi('हिन्दी'), telugu('తెలుగు');
+  english('English'), mandarin('中文（普通话）'), hindi('हिन्दी'),
+  spanish('Español'), arabic('العربية'), french('Français'),
+  bengali('বাংলা'), portuguese('Português'), indonesian('Bahasa Indonesia'),
+  urdu('اردو'), telugu('తెలుగు');
   const AppLanguage(this.label);
   final String label;
+  bool get isRtl => this == AppLanguage.arabic || this == AppLanguage.urdu;
 }
 
 class LanguageScope extends InheritedWidget {
@@ -15,9 +19,25 @@ class LanguageScope extends InheritedWidget {
 
 String tr(BuildContext context, String value) {
   final language = context.dependOnInheritedWidgetOfExactType<LanguageScope>()?.language ?? AppLanguage.english;
-  final entry = _labels[value];
-  if (entry == null || language == AppLanguage.english) return value;
-  return language == AppLanguage.hindi ? entry.$1 : entry.$2;
+  if (language == AppLanguage.english) return value;
+  if (language == AppLanguage.hindi || language == AppLanguage.telugu) {
+    final entry = _labels[value];
+    if (entry == null) return value;
+    return language == AppLanguage.hindi ? entry.$1 : entry.$2;
+  }
+  final index = switch (language) {
+    AppLanguage.mandarin => 0,
+    AppLanguage.spanish => 1,
+    AppLanguage.arabic => 2,
+    AppLanguage.french => 3,
+    AppLanguage.bengali => 4,
+    AppLanguage.portuguese => 5,
+    AppLanguage.indonesian => 6,
+    AppLanguage.urdu => 7,
+    _ => -1,
+  };
+  final translations = _globalLabels[value];
+  return translations == null || index < 0 ? value : translations[index];
 }
 
 class AppText extends StatelessWidget {
@@ -107,6 +127,12 @@ const _labels = <String, (String, String)>{
   'Go to Receive': ('प्राप्त करें पर जाएँ', 'స్వీకరణకు వెళ్లండి'),
   'Open file': ('फ़ाइल खोलें', 'ఫైల్ తెరవండి'),
   'Saved location': ('सहेजा गया स्थान', 'సేవ్ చేసిన స్థానం'),
+  'Time remaining': ('बाकी समय', 'మిగిలిన సమయం'),
+  'Overall progress': ('कुल प्रगति', 'మొత్తం పురోగతి'),
+  'Complete': ('पूर्ण', 'పూర్తయింది'),
+  'Not transferring': ('ट्रांसफ़र नहीं हो रहा', 'బదిలీ జరగడం లేదు'),
+  'Finishing…': ('पूरा हो रहा है…', 'పూర్తవుతోంది…'),
+  'Estimating…': ('अनुमान लगा रहे हैं…', 'అంచనా వేస్తోంది…'),
   'Transfer activity': ('ट्रांसफ़र गतिविधि', 'బదిలీ కార్యకలాపం'),
   'Details': ('विवरण', 'వివరాలు'),
   'Transfer complete. Receiver confirmed that the file was saved.': ('ट्रांसफ़र पूरा हुआ। फ़ाइल सहेजी गई।', 'బదిలీ పూర్తయింది. ఫైల్ సేవ్ అయింది.'),
@@ -125,4 +151,109 @@ const _labels = <String, (String, String)>{
   'Refresh network addresses': ('नेटवर्क पते रीफ़्रेश करें', 'నెట్‌వర్క్ చిరునామాలు రిఫ్రెష్ చేయండి'),
   'Clear search': ('खोज हटाएँ', 'శోధన తొలగించండి'),
   'Storage is loading…': ('स्टोरेज लोड हो रहा है…', 'నిల్వ లోడ్ అవుతోంది…'),
+};
+
+// Mandarin, Spanish, Arabic, French, Bengali, Portuguese, Indonesian, Urdu.
+const _globalLabels = <String, List<String>>{
+  "Send": ["发送", "Enviar", "إرسال", "Envoyer", "পাঠান", "Enviar", "Kirim", "بھیجیں"],
+  "Receive": ["接收", "Recibir", "استقبال", "Recevoir", "গ্রহণ করুন", "Receber", "Terima", "وصول کریں"],
+  "Settings": ["设置", "Ajustes", "الإعدادات", "Paramètres", "সেটিংস", "Configurações", "Pengaturan", "ترتیبات"],
+  "History": ["历史记录", "Historial", "السجل", "Historique", "ইতিহাস", "Histórico", "Riwayat", "سابقہ ریکارڈ"],
+  "Back": ["返回", "Volver", "رجوع", "Retour", "ফিরে যান", "Voltar", "Kembali", "واپس"],
+  "Files or photos": ["文件或照片", "Archivos o fotos", "ملفات أو صور", "Fichiers ou photos", "ফাইল বা ছবি", "Arquivos ou fotos", "File atau foto", "فائلیں یا تصاویر"],
+  "Text or link": ["文本或链接", "Texto o enlace", "نص أو رابط", "Texte ou lien", "লেখা বা লিংক", "Texto ou link", "Teks atau tautan", "متن یا لنک"],
+  "Browse files": ["浏览文件", "Explorar archivos", "تصفح الملفات", "Parcourir les fichiers", "ফাইল নির্বাচন", "Procurar arquivos", "Telusuri file", "فائلیں منتخب کریں"],
+  "Add files": ["添加文件", "Añadir archivos", "إضافة ملفات", "Ajouter des fichiers", "ফাইল যোগ করুন", "Adicionar arquivos", "Tambah file", "فائلیں شامل کریں"],
+  "Drop files here": ["将文件拖到此处", "Suelta archivos aquí", "أفلت الملفات هنا", "Déposez les fichiers ici", "ফাইল এখানে ছাড়ুন", "Solte os arquivos aqui", "Lepas file di sini", "فائلیں یہاں چھوڑیں"],
+  "Drop to select": ["松开以选择", "Suelta para seleccionar", "أفلت للتحديد", "Déposez pour sélectionner", "নির্বাচন করতে ছাড়ুন", "Solte para selecionar", "Lepas untuk memilih", "منتخب کرنے کے لیے چھوڑیں"],
+  "Opening picker…": ["正在打开选择器…", "Abriendo selector…", "جارٍ فتح المحدد…", "Ouverture du sélecteur…", "নির্বাচক খুলছে…", "Abrindo seletor…", "Membuka pemilih…", "فائل چننے والا کھل رہا ہے…"],
+  "Enter text": ["输入文本", "Escribe texto", "أدخل النص", "Saisissez du texte", "লেখা লিখুন", "Digite texto", "Masukkan teks", "متن درج کریں"],
+  "Paste a message or link…": ["粘贴消息或链接…", "Pega un mensaje o enlace…", "ألصق رسالة أو رابطًا…", "Collez un message ou un lien…", "বার্তা বা লিংক পেস্ট করুন…", "Cole uma mensagem ou link…", "Tempel pesan atau tautan…", "پیغام یا لنک پیسٹ کریں…"],
+  "Nearby devices": ["附近设备", "Dispositivos cercanos", "الأجهزة القريبة", "Appareils à proximité", "কাছের ডিভাইস", "Dispositivos próximos", "Perangkat terdekat", "قریبی آلات"],
+  "Scanning…": ["正在扫描…", "Buscando…", "جارٍ البحث…", "Recherche…", "খোঁজা হচ্ছে…", "Buscando…", "Memindai…", "تلاش جاری ہے…"],
+  "No devices found": ["未找到设备", "No se encontraron dispositivos", "لم يتم العثور على أجهزة", "Aucun appareil trouvé", "কোনো ডিভাইস পাওয়া যায়নি", "Nenhum dispositivo encontrado", "Perangkat tidak ditemukan", "کوئی آلہ نہیں ملا"],
+  "Scan again": ["重新扫描", "Buscar de nuevo", "ابحث مجددًا", "Rechercher à nouveau", "আবার খুঁজুন", "Buscar novamente", "Pindai lagi", "دوبارہ تلاش کریں"],
+  "Connect manually": ["手动连接", "Conectar manualmente", "اتصال يدوي", "Connexion manuelle", "ম্যানুয়ালি সংযোগ", "Conectar manualmente", "Hubungkan manual", "دستی اتصال"],
+  "Connect manually by IP": ["通过 IP 手动连接", "Conectar por IP", "اتصل يدويًا عبر IP", "Connexion manuelle par IP", "IP দিয়ে সংযোগ", "Conectar por IP", "Hubungkan melalui IP", "IP سے دستی اتصال"],
+  "Receiver IPv4 address": ["接收方 IPv4 地址", "Dirección IPv4 del receptor", "عنوان IPv4 للمستقبل", "Adresse IPv4 du destinataire", "গ্রহীতার IPv4 ঠিকানা", "Endereço IPv4 do receptor", "Alamat IPv4 penerima", "وصول کنندہ کا IPv4 پتہ"],
+  "Paste IP address": ["粘贴 IP 地址", "Pegar dirección IP", "الصق عنوان IP", "Coller l’adresse IP", "IP ঠিকানা পেস্ট করুন", "Colar endereço IP", "Tempel alamat IP", "IP پتہ پیسٹ کریں"],
+  "Back to nearby devices": ["返回附近设备", "Volver a dispositivos cercanos", "العودة إلى الأجهزة القريبة", "Retour aux appareils proches", "কাছের ডিভাইসে ফিরুন", "Voltar aos dispositivos próximos", "Kembali ke perangkat terdekat", "قریبی آلات پر واپس"],
+  "Send files": ["发送文件", "Enviar archivos", "إرسال ملفات", "Envoyer les fichiers", "ফাইল পাঠান", "Enviar arquivos", "Kirim file", "فائلیں بھیجیں"],
+  "Send text": ["发送文本", "Enviar texto", "إرسال نص", "Envoyer le texte", "লেখা পাঠান", "Enviar texto", "Kirim teks", "متن بھیجیں"],
+  "Sending…": ["正在发送…", "Enviando…", "جارٍ الإرسال…", "Envoi…", "পাঠানো হচ্ছে…", "Enviando…", "Mengirim…", "بھیجا جا رہا ہے…"],
+  "Connecting…": ["正在连接…", "Conectando…", "جارٍ الاتصال…", "Connexion…", "সংযোগ হচ্ছে…", "Conectando…", "Menghubungkan…", "اتصال جاری ہے…"],
+  "Connecting securely…": ["正在安全连接…", "Conexión segura…", "جارٍ الاتصال الآمن…", "Connexion sécurisée…", "নিরাপদ সংযোগ হচ্ছে…", "Conexão segura…", "Menghubungkan dengan aman…", "محفوظ اتصال جاری ہے…"],
+  "Choose what to share first.": ["请先选择共享内容。", "Elige primero qué compartir.", "اختر ما تريد مشاركته أولًا.", "Choisissez d’abord quoi partager.", "প্রথমে কী শেয়ার করবেন নির্বাচন করুন।", "Escolha primeiro o que compartilhar.", "Pilih dahulu yang ingin dibagikan.", "پہلے شیئر کرنے کے لیے مواد منتخب کریں۔"],
+  "Discoverable": ["可被发现", "Visible", "قابل للاكتشاف", "Détectable", "খুঁজে পাওয়া যাবে", "Detectável", "Dapat ditemukan", "قابلِ دریافت"],
+  "Listening by IP": ["通过 IP 监听", "Escuchando por IP", "الاستماع عبر IP", "À l’écoute par IP", "IP দিয়ে অপেক্ষায়", "Aguardando por IP", "Mendengarkan melalui IP", "IP کے ذریعے دستیاب"],
+  "Receiving…": ["正在接收…", "Recibiendo…", "جارٍ الاستقبال…", "Réception…", "গ্রহণ করা হচ্ছে…", "Recebendo…", "Menerima…", "وصول ہو رہا ہے…"],
+  "Transfer complete.": ["传输完成。", "Transferencia completada.", "اكتمل النقل.", "Transfert terminé.", "স্থানান্তর সম্পন্ন।", "Transferência concluída.", "Transfer selesai.", "منتقلی مکمل۔"],
+  "Transfer complete. All files saved.": ["传输完成，所有文件已保存。", "Transferencia completa. Archivos guardados.", "اكتمل النقل وحُفظت جميع الملفات.", "Transfert terminé. Tous les fichiers enregistrés.", "স্থানান্তর সম্পন্ন। সব ফাইল সংরক্ষিত।", "Transferência concluída. Todos os arquivos salvos.", "Transfer selesai. Semua file tersimpan.", "منتقلی مکمل۔ تمام فائلیں محفوظ ہو گئیں۔"],
+  "Transfer complete. Receiver confirmed that the file was saved.": ["传输完成，接收方确认文件已保存。", "Transferencia completa. El receptor confirmó que guardó el archivo.", "اكتمل النقل وأكد المستلم حفظ الملف.", "Transfert terminé. Le destinataire a confirmé l’enregistrement.", "স্থানান্তর সম্পন্ন। গ্রহীতা ফাইল সংরক্ষণ নিশ্চিত করেছেন।", "Transferência concluída. O receptor confirmou o salvamento.", "Transfer selesai. Penerima mengonfirmasi file tersimpan.", "منتقلی مکمل۔ وصول کنندہ نے فائل محفوظ ہونے کی تصدیق کی۔"],
+  "Offline": ["离线", "Sin conexión", "غير متصل", "Hors ligne", "অফলাইন", "Offline", "Luring", "آف لائن"],
+  "Start receiving": ["开始接收", "Empezar a recibir", "بدء الاستقبال", "Démarrer la réception", "গ্রহণ শুরু করুন", "Começar a receber", "Mulai menerima", "وصول کرنا شروع کریں"],
+  "Stop receiving": ["停止接收", "Dejar de recibir", "إيقاف الاستقبال", "Arrêter la réception", "গ্রহণ বন্ধ করুন", "Parar de receber", "Berhenti menerima", "وصول کرنا روکیں"],
+  "Please wait…": ["请稍候…", "Espera…", "يرجى الانتظار…", "Veuillez patienter…", "অপেক্ষা করুন…", "Aguarde…", "Harap tunggu…", "انتظار کریں…"],
+  "Save destination": ["保存位置", "Destino de guardado", "مكان الحفظ", "Emplacement de sauvegarde", "সংরক্ষণ স্থান", "Local de salvamento", "Lokasi penyimpanan", "محفوظ کرنے کی جگہ"],
+  "Connection details": ["连接详情", "Detalles de conexión", "تفاصيل الاتصال", "Détails de connexion", "সংযোগের বিবরণ", "Detalhes da conexão", "Detail koneksi", "اتصال کی تفصیلات"],
+  "Local IPv4 addresses": ["本地 IPv4 地址", "Direcciones IPv4 locales", "عناوين IPv4 المحلية", "Adresses IPv4 locales", "স্থানীয় IPv4 ঠিকানা", "Endereços IPv4 locais", "Alamat IPv4 lokal", "مقامی IPv4 پتے"],
+  "Checking network…": ["正在检查网络…", "Comprobando red…", "جارٍ فحص الشبكة…", "Vérification du réseau…", "নেটওয়ার্ক পরীক্ষা হচ্ছে…", "Verificando rede…", "Memeriksa jaringan…", "نیٹ ورک کی جانچ…"],
+  "No local IPv4 address found. Connect to a local network.": ["未找到本地 IPv4 地址。请连接本地网络。", "No hay dirección IPv4 local. Conecta a una red local.", "لم يُعثر على عنوان IPv4 محلي. اتصل بشبكة محلية.", "Aucune adresse IPv4 locale. Connectez-vous à un réseau local.", "স্থানীয় IPv4 ঠিকানা নেই। স্থানীয় নেটওয়ার্কে যুক্ত হন।", "Nenhum IPv4 local. Conecte-se à rede local.", "Tidak ada IPv4 lokal. Hubungkan ke jaringan lokal.", "مقامی IPv4 پتہ نہیں ملا۔ مقامی نیٹ ورک سے جڑیں۔"],
+  "Appearance": ["外观", "Apariencia", "المظهر", "Apparence", "চেহারা", "Aparência", "Tampilan", "ظاہری شکل"],
+  "Automatic": ["自动", "Automático", "تلقائي", "Automatique", "স্বয়ংক্রিয়", "Automático", "Otomatis", "خودکار"],
+  "Light": ["浅色", "Claro", "فاتح", "Clair", "হালকা", "Claro", "Terang", "روشن"],
+  "Dark": ["深色", "Oscuro", "داكن", "Sombre", "গাঢ়", "Escuro", "Gelap", "گہرا"],
+  "Black": ["黑色", "Negro", "أسود", "Noir", "কালো", "Preto", "Hitam", "سیاہ"],
+  "Language": ["语言", "Idioma", "اللغة", "Langue", "ভাষা", "Idioma", "Bahasa", "زبان"],
+  "Your device": ["您的设备", "Tu dispositivo", "جهازك", "Votre appareil", "আপনার ডিভাইস", "Seu dispositivo", "Perangkat Anda", "آپ کا آلہ"],
+  "Edit name": ["编辑名称", "Editar nombre", "تعديل الاسم", "Modifier le nom", "নাম বদলান", "Editar nome", "Ubah nama", "نام تبدیل کریں"],
+  "Generate new name": ["生成新名称", "Generar nombre", "إنشاء اسم جديد", "Générer un nom", "নতুন নাম তৈরি করুন", "Gerar novo nome", "Buat nama baru", "نیا نام بنائیں"],
+  "Edit device name": ["编辑设备名称", "Editar nombre del dispositivo", "تعديل اسم الجهاز", "Modifier le nom de l’appareil", "ডিভাইসের নাম বদলান", "Editar nome do dispositivo", "Ubah nama perangkat", "آلے کا نام تبدیل کریں"],
+  "Device name": ["设备名称", "Nombre del dispositivo", "اسم الجهاز", "Nom de l’appareil", "ডিভাইসের নাম", "Nome do dispositivo", "Nama perangkat", "آلے کا نام"],
+  "Storage & history": ["存储和历史记录", "Almacenamiento e historial", "التخزين والسجل", "Stockage et historique", "সংরক্ষণ ও ইতিহাস", "Armazenamento e histórico", "Penyimpanan dan riwayat", "اسٹوریج اور ریکارڈ"],
+  "Change save folder": ["更改保存文件夹", "Cambiar carpeta", "تغيير مجلد الحفظ", "Changer le dossier", "সংরক্ষণ ফোল্ডার বদলান", "Alterar pasta", "Ubah folder penyimpanan", "محفوظ کرنے کا فولڈر تبدیل کریں"],
+  "Clear history": ["清除历史记录", "Borrar historial", "مسح السجل", "Effacer l’historique", "ইতিহাস মুছুন", "Limpar histórico", "Hapus riwayat", "ریکارڈ صاف کریں"],
+  "Network check": ["网络检查", "Comprobar red", "فحص الشبكة", "Vérification réseau", "নেটওয়ার্ক পরীক্ষা", "Verificação de rede", "Pemeriksaan jaringan", "نیٹ ورک کی جانچ"],
+  "No local IPv4 addresses detected": ["未检测到本地 IPv4 地址", "Sin direcciones IPv4 locales", "لم تُكتشف عناوين IPv4 محلية", "Aucune adresse IPv4 locale", "স্থানীয় IPv4 ঠিকানা পাওয়া যায়নি", "Nenhum endereço IPv4 local", "Tidak ada alamat IPv4 lokal", "مقامی IPv4 پتے نہیں ملے"],
+  "Local network addresses detected": ["已检测到本地网络地址", "Direcciones locales detectadas", "تم اكتشاف عناوين الشبكة المحلية", "Adresses locales détectées", "স্থানীয় নেটওয়ার্ক ঠিকানা পাওয়া গেছে", "Endereços locais detectados", "Alamat jaringan lokal ditemukan", "مقامی نیٹ ورک پتے مل گئے"],
+  "Receiver IP for connection test": ["连接测试用接收方 IP", "IP del receptor para prueba", "عنوان IP للمستقبل لاختبار الاتصال", "IP du destinataire pour le test", "সংযোগ পরীক্ষার জন্য গ্রহীতার IP", "IP do receptor para teste", "IP penerima untuk pengujian", "اتصال کی جانچ کے لیے وصول کنندہ کا IP"],
+  "Test connection": ["测试连接", "Probar conexión", "اختبار الاتصال", "Tester la connexion", "সংযোগ পরীক্ষা", "Testar conexão", "Uji koneksi", "اتصال کی جانچ کریں"],
+  "Checking…": ["正在检查…", "Comprobando…", "جارٍ الفحص…", "Vérification…", "পরীক্ষা হচ্ছে…", "Verificando…", "Memeriksa…", "جانچ جاری ہے…"],
+  "Frequently asked questions": ["常见问题", "Preguntas frecuentes", "الأسئلة الشائعة", "Questions fréquentes", "সাধারণ প্রশ্ন", "Perguntas frequentes", "Pertanyaan umum", "اکثر پوچھے گئے سوالات"],
+  "Search FAQs": ["搜索常见问题", "Buscar preguntas", "ابحث في الأسئلة", "Rechercher des questions", "প্রশ্ন খুঁজুন", "Buscar perguntas", "Cari pertanyaan", "سوالات تلاش کریں"],
+  "Firewall, discovery, storage…": ["防火墙、发现、存储…", "Firewall, detección, almacenamiento…", "جدار الحماية، الاكتشاف، التخزين…", "Pare-feu, détection, stockage…", "ফায়ারওয়াল, ডিভাইস, সংরক্ষণ…", "Firewall, detecção, armazenamento…", "Firewall, penemuan, penyimpanan…", "فائر وال، دریافت، اسٹوریج…"],
+  "All": ["全部", "Todos", "الكل", "Tout", "সব", "Todos", "Semua", "تمام"],
+  "Connection": ["连接", "Conexión", "الاتصال", "Connexion", "সংযোগ", "Conexão", "Koneksi", "اتصال"],
+  "Security": ["安全", "Seguridad", "الأمان", "Sécurité", "নিরাপত্তা", "Segurança", "Keamanan", "حفاظت"],
+  "Files": ["文件", "Archivos", "الملفات", "Fichiers", "ফাইল", "Arquivos", "File", "فائلیں"],
+  "Devices": ["设备", "Dispositivos", "الأجهزة", "Appareils", "ডিভাইস", "Dispositivos", "Perangkat", "آلات"],
+  "Received history": ["接收历史", "Historial de recepción", "سجل الاستقبال", "Historique de réception", "প্রাপ্তির ইতিহাস", "Histórico de recebimento", "Riwayat penerimaan", "وصولی کا ریکارڈ"],
+  "No received files yet": ["尚未接收文件", "Aún no hay archivos recibidos", "لا توجد ملفات مستلمة بعد", "Aucun fichier reçu", "এখনও কোনো ফাইল পাওয়া যায়নি", "Nenhum arquivo recebido", "Belum ada file diterima", "ابھی کوئی فائل وصول نہیں ہوئی"],
+  "Go to Receive": ["前往接收", "Ir a Recibir", "انتقل للاستقبال", "Aller à Réception", "গ্রহণে যান", "Ir para Receber", "Buka Terima", "وصولی پر جائیں"],
+  "Open file": ["打开文件", "Abrir archivo", "فتح الملف", "Ouvrir le fichier", "ফাইল খুলুন", "Abrir arquivo", "Buka file", "فائل کھولیں"],
+  "Saved location": ["保存位置", "Ubicación guardada", "مكان الحفظ", "Emplacement enregistré", "সংরক্ষিত স্থান", "Local salvo", "Lokasi tersimpan", "محفوظ مقام"],
+  "Transfer activity": ["传输活动", "Actividad de transferencia", "نشاط النقل", "Activité de transfert", "স্থানান্তর কার্যকলাপ", "Atividade de transferência", "Aktivitas transfer", "منتقلی کی سرگرمی"],
+  "Time remaining": ["剩余时间", "Tiempo restante", "الوقت المتبقي", "Temps restant", "বাকি সময়", "Tempo restante", "Waktu tersisa", "باقی وقت"],
+  "Overall progress": ["总体进度", "Progreso total", "التقدم الإجمالي", "Progression globale", "মোট অগ্রগতি", "Progresso geral", "Kemajuan keseluruhan", "مجموعی پیش رفت"],
+  "Complete": ["完成", "Completado", "مكتمل", "Terminé", "সম্পন্ন", "Concluído", "Selesai", "مکمل"],
+  "Not transferring": ["未在传输", "Sin transferir", "لا يوجد نقل", "Aucun transfert", "স্থানান্তর হচ্ছে না", "Sem transferência", "Tidak mentransfer", "منتقلی جاری نہیں"],
+  "Finishing…": ["即将完成…", "Finalizando…", "جارٍ الإنهاء…", "Finalisation…", "শেষ হচ্ছে…", "Finalizando…", "Menyelesaikan…", "مکمل ہو رہا ہے…"],
+  "Estimating…": ["正在估算…", "Estimando…", "جارٍ التقدير…", "Estimation…", "অনুমান করা হচ্ছে…", "Estimando…", "Memperkirakan…", "اندازہ لگایا جا رہا ہے…"],
+  "Details": ["详情", "Detalles", "التفاصيل", "Détails", "বিবরণ", "Detalhes", "Detail", "تفصیلات"],
+  "Clear selection": ["清除选择", "Borrar selección", "مسح التحديد", "Effacer la sélection", "নির্বাচন মুছুন", "Limpar seleção", "Hapus pilihan", "انتخاب صاف کریں"],
+  "Remove selected file": ["移除选中的文件", "Quitar archivo seleccionado", "إزالة الملف المحدد", "Retirer le fichier sélectionné", "নির্বাচিত ফাইল সরান", "Remover arquivo", "Hapus file terpilih", "منتخب فائل ہٹائیں"],
+  "Incoming connection": ["传入连接", "Conexión entrante", "اتصال وارد", "Connexion entrante", "আসন্ন সংযোগ", "Conexão recebida", "Koneksi masuk", "آنے والا اتصال"],
+  "Verify secure connection": ["验证安全连接", "Verificar conexión segura", "تحقق من الاتصال الآمن", "Vérifier la connexion sécurisée", "নিরাপদ সংযোগ যাচাই", "Verificar conexão segura", "Verifikasi koneksi aman", "محفوظ اتصال کی تصدیق کریں"],
+  "Compare the entire code on both devices.": ["比较两台设备上的完整代码。", "Compara el código completo en ambos dispositivos.", "قارن الرمز الكامل على الجهازين.", "Comparez le code entier sur les deux appareils.", "উভয় ডিভাইসে পুরো কোড মিলিয়ে দেখুন।", "Compare o código completo nos dois dispositivos.", "Bandingkan seluruh kode pada kedua perangkat.", "دونوں آلات پر مکمل کوڈ کا موازنہ کریں۔"],
+  "Approve only if all groups match and you recognize the device.": ["仅在所有代码组一致且您认识设备时批准。", "Aprueba solo si coinciden todos los grupos y reconoces el dispositivo.", "وافق فقط إذا تطابقت كل المجموعات وكنت تعرف الجهاز.", "Approuvez uniquement si tous les groupes correspondent et que vous reconnaissez l’appareil.", "সব অংশ মিললে ও ডিভাইস চিনলে তবেই অনুমোদন করুন।", "Aprove somente se todos os grupos coincidirem e você reconhecer o dispositivo.", "Setujui hanya jika semua kelompok cocok dan perangkat dikenali.", "صرف تب منظور کریں جب تمام گروپ ملیں اور آپ آلے کو پہچانتے ہوں۔"],
+  "Codes match": ["代码匹配", "Los códigos coinciden", "الرموز متطابقة", "Les codes correspondent", "কোড মিলেছে", "Códigos coincidem", "Kode cocok", "کوڈ ملتے ہیں"],
+  "Cancel": ["取消", "Cancelar", "إلغاء", "Annuler", "বাতিল", "Cancelar", "Batal", "منسوخ"],
+  "Close": ["关闭", "Cerrar", "إغلاق", "Fermer", "বন্ধ করুন", "Fechar", "Tutup", "بند کریں"],
+  "Save": ["保存", "Guardar", "حفظ", "Enregistrer", "সংরক্ষণ", "Salvar", "Simpan", "محفوظ کریں"],
+  "Encrypted transfers": ["加密传输", "Transferencias cifradas", "نقل مشفر", "Transferts chiffrés", "এনক্রিপ্ট করা স্থানান্তর", "Transferências criptografadas", "Transfer terenkripsi", "رمز بند منتقلی"],
+  "Refresh": ["刷新", "Actualizar", "تحديث", "Actualiser", "রিফ্রেশ", "Atualizar", "Segarkan", "تازہ کریں"],
+  "Refresh network addresses": ["刷新网络地址", "Actualizar direcciones de red", "تحديث عناوين الشبكة", "Actualiser les adresses réseau", "নেটওয়ার্ক ঠিকানা রিফ্রেশ", "Atualizar endereços de rede", "Segarkan alamat jaringan", "نیٹ ورک پتے تازہ کریں"],
+  "Clear search": ["清除搜索", "Borrar búsqueda", "مسح البحث", "Effacer la recherche", "অনুসন্ধান মুছুন", "Limpar pesquisa", "Hapus pencarian", "تلاش صاف کریں"],
+  "Storage is loading…": ["正在加载存储…", "Cargando almacenamiento…", "جارٍ تحميل التخزين…", "Chargement du stockage…", "সংরক্ষণ লোড হচ্ছে…", "Carregando armazenamento…", "Memuat penyimpanan…", "اسٹوریج لوڈ ہو رہی ہے…"],
+  "Default app folder": ["默认应用文件夹", "Carpeta predeterminada", "مجلد التطبيق الافتراضي", "Dossier par défaut", "ডিফল্ট অ্যাপ ফোল্ডার", "Pasta padrão do app", "Folder aplikasi bawaan", "ایپ کا ڈیفالٹ فولڈر"],
 };

@@ -103,18 +103,19 @@ jobs:
           PY
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.5.1
+          tag_name: v0.5.2
           target_commitish: ${{ github.sha }}
-          name: FlowDrop 0.5.1 encrypted preview
+          name: FlowDrop 0.5.2 encrypted preview
           prerelease: true
           body: |
+            Batch-wide progress and estimated time remaining on Send and Receive; scrollable five-row transfer activity; collapsible Settings; smaller in-app logo.
             Original FlowDrop branding replaces default Flutter icons on Windows, the installer, Android, and within the app.
             Preview builds: Windows x64 unsigned installer and Android test-signed APKs. Choose arm64-v8a for most phones, armeabi-v7a for older 32-bit phones, or x86_64 for x86 emulators.
             Direct LAN file and text sharing with authenticated AES-256-GCM chunks.
             Nearby UDP discovery, ten-second highlighted manual IP fallback, and automatic X25519 key agreement with two-sided approval. No typed pairing secret.
             Persistent random device names, one-tap nearby sending after connection approval, received-file history, four theme modes, and unified Settings with FAQs.
             Compact interface, editable device names, and open saved history files with installed viewers.
-            Drop or browse multiple files (up to 128) in a single encrypted transfer; repeated drops append to the selection. Receive starts automatically and stops on leaving the tab, interrupting any active reception. Activity shows filenames and progress bars with expandable details. English, Hindi and Telugu interface labels; technical messages may remain in English.
+            Drop or browse multiple files (up to 128) in a single encrypted transfer; repeated drops append to the selection. Receive starts automatically and stops on leaving the tab, interrupting any active reception. Activity shows filenames and progress bars with expandable details. Interface labels in English, Mandarin, Hindi, Spanish, Arabic, French, Bengali, Portuguese, Indonesian, Urdu and Telugu; some FAQ text and technical messages remain in English.
             Architecture-specific, compressed APKs reduce download size; installed app size is larger.
             Single-file compatibility with v0.3.0–v0.4.2; both devices need v0.5.0 or newer for batches. Not security-audited or benchmarked for 100 GB.
           files: |
