@@ -7,6 +7,7 @@ import 'package:flowdrop/transfer.dart';
 import 'package:flowdrop/local_state.dart';
 import 'package:flowdrop/open_received.dart';
 import 'package:flowdrop/file_drop_zone.dart';
+import 'package:flowdrop/app_language.dart';
 
 void main() {
   testWidgets('all four themes and settings tab work', (tester) async {
@@ -144,6 +145,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(sends, 1);
     expect(find.text('Send text'), findsNothing);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(find.text('message.txt'), findsOneWidget);
+    expect(find.text('Transfer complete. Receiver confirmed that the file was saved.'), findsNothing);
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
     expect(find.text('Transfer complete. Receiver confirmed that the file was saved.'), findsOneWidget);
   });
 
@@ -200,7 +206,7 @@ void main() {
     expect(find.text('Appearance'), findsOneWidget);
   });
 
-  testWidgets('desktop drop selects file without sending it automatically', (tester) async {
+  testWidgets('desktop drops append multiple files without sending automatically', (tester) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -208,17 +214,79 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('flowdrop-drop-test');
     addTearDown(() => dir.deleteSync(recursive: true));
     final file = File('${dir.path}/sample.png')..writeAsBytesSync([1, 2, 3]);
+    final second = File('${dir.path}/second.txt')..writeAsStringSync('hi');
+    final third = File('${dir.path}/third.txt')..writeAsStringSync('third');
     await tester.pumpWidget(const FlowDrop(loadLocalSettings: false));
     await tester.pumpAndSettle();
-    expect(find.text('Drop file here'), findsOneWidget);
+    expect(find.text('Drop files here'), findsOneWidget);
     final zone = tester.widget<FileDropZone>(find.byType(FileDropZone));
-    await tester.runAsync(() => zone.onFiles([file.path]));
+    await tester.runAsync(() => zone.onFiles([file.path, second.path]));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => zone.onFiles([third.path, file.path]));
     await tester.pumpAndSettle();
     expect(find.text('sample.png'), findsOneWidget);
     expect(find.text('3 B'), findsOneWidget);
-    await tester.tap(find.byTooltip('Remove selected file'));
+    expect(find.text('second.txt'), findsOneWidget);
+    expect(find.text('third.txt'), findsOneWidget);
+    expect(find.byTooltip('Remove selected file'), findsNWidgets(3));
+    await tester.tap(find.byTooltip('Clear selection'));
     await tester.pumpAndSettle();
-    expect(find.text('Drop file here'), findsOneWidget);
+    expect(find.text('Drop files here'), findsOneWidget);
   });
 
+
+  testWidgets('Receive starts automatically and stops on switching tabs', (tester) async {
+    final receiver = _FakeReceiver();
+    await tester.pumpWidget(FlowDrop(loadLocalSettings: false,
+      receiverFactory: (_, __, ___, ____, _____, ______) => receiver));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Receive'));
+    await tester.pumpAndSettle();
+    expect(receiver.starts, 1);
+    expect(receiver.running, isTrue);
+    expect(find.text('Stop receiving'), findsOneWidget);
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(receiver.stops, 1);
+    expect(receiver.running, isFalse);
+    await tester.tap(find.text('Receive'));
+    await tester.pumpAndSettle();
+    expect(receiver.starts, 2);
+    await tester.tap(find.byTooltip('History'));
+    await tester.pumpAndSettle();
+    expect(receiver.running, isFalse);
+  });
+
+  testWidgets('language selection updates navigation and controls', (tester) async {
+    tester.view.physicalSize = const Size(800, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const FlowDrop(loadLocalSettings: false));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButton<AppLanguage>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('తెలుగు').last);
+    await tester.pumpAndSettle();
+    expect(find.text('పంపండి'), findsOneWidget);
+    expect(find.text('స్వీకరించండి'), findsOneWidget);
+    expect(find.text('సెట్టింగ్‌లు'), findsOneWidget);
+    await tester.tap(find.text('పంపండి'));
+    await tester.pumpAndSettle();
+    expect(find.text('ఫైళ్లు ఎంచుకోండి'), findsOneWidget);
+  });
+}
+
+class _FakeReceiver implements ReceiverControl {
+  int starts = 0, stops = 0;
+  @override
+  bool running = false;
+  @override
+  bool get discoveryAvailable => running;
+  @override
+  Future<void> start() async { starts++; running = true; }
+  @override
+  Future<void> stop() async { if (running) stops++; running = false; }
 }
