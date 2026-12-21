@@ -2,11 +2,11 @@
 
 Direct, offline sharing of files, photos and text on a reachable local network (Wi-Fi, Ethernet or hotspot). No account or cloud relay.
 
-## Preview v0.5.0
+## Preview v0.5.1
 
 Get the Windows x64 installer and architecture-specific Android APKs from [Releases](https://github.com/Madhu020907/FLOWDROP/releases). See [GitHub Actions](https://github.com/Madhu020907/FLOWDROP/actions) for build status. Windows uses an unsigned installer, Android uses test signing. Choose arm64-v8a (most modern phones), armeabi-v7a (32-bit ARM), or x86_64 (x86 emulators). Download sizes are recorded by CI; installed size is larger.
 
-1. Update both devices to v0.5.0 for the latest interface. Single-file transfers remain compatible with v0.3.0–v0.4.2; both devices must use v0.5.0 for batches.
+1. Update both devices to v0.5.1 for the latest interface. Single-file transfers remain compatible with v0.3.0–v0.4.2; both devices must use v0.5.0 or newer for batches.
 2. On the receiver, open Receive. Listening starts automatically and stops as soon as you leave the tab, including during active reception. Keep the app open.
 3. On the sender, select files/photos or enter text. Nearby FlowDrop receivers are automatically discovered over local UDP broadcast/multicast.
 4. Tap the receiver’s name to start the transfer immediately. Manual IP transfers still use the Send button. After ten seconds without a result, a highlighted manual connection link below the file lets you enter the receiver's displayed IPv4 address.
@@ -14,6 +14,10 @@ Get the Windows x64 installer and architecture-specific Android APKs from [Relea
 6. The sender streams the encrypted file, and the receiver saves it in its chosen folder and returns an authenticated acknowledgement. A fresh secure session is negotiated for each transfer.
 
 Allow local-network access if Android asks, and allow FlowDrop on a trusted private Windows network. TCP 53317 carries transfers and UDP 53318 carries discovery. Do not forward either port to the internet. Guest network isolation, VPNs, firewalls and broadcast restrictions may prevent discovery; use the manual IP option when the two devices are reachable.
+
+## Branding
+
+FlowDrop uses an original geometric two-arrow icon, generated locally by `packaging/brand_icons.py` for Windows and Android and drawn by `lib/brand_logo.dart` within the app. No third-party logo artwork is used.
 
 ## Drag and drop
 
