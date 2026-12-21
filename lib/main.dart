@@ -15,6 +15,7 @@ import 'local_state.dart';
 import 'open_received.dart';
 import 'file_drop_zone.dart';
 import 'app_language.dart';
+import 'brand_logo.dart';
 
 typedef DeviceScanner = Future<void> Function(void Function(NearbyDevice) onDevice);
 
@@ -747,13 +748,7 @@ class _DashboardState extends State<Dashboard> {
           leading: page == 3 ? IconButton(tooltip: tr(context, 'Back'), onPressed: () => navigate(lastMainPage), icon: const Icon(Icons.arrow_back_rounded)) : null,
           titleSpacing: page == 3 ? 0 : 20,
           title: Row(mainAxisSize: MainAxisSize.min, children: [
-            Container(
-              width: 38, height: 38,
-              decoration: BoxDecoration(
-                color: colors.primary, borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(Icons.compare_arrows_rounded, color: colors.onPrimary),
-            ),
+            const FlowDropMark(),
             const SizedBox(width: 10),
             AppText('FlowDrop', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
           ]),
