@@ -3,17 +3,22 @@ import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'transfer.dart';
+import 'app_language.dart';
 
 /// Validate the selection without reading the file contents into memory.
-Future<File> validateDroppedFile(List<String> paths) async {
-  if (paths.length != 1 || paths.single.trim().isEmpty) {
-    throw const FormatException('Drop one file at a time.');
+Future<List<File>> validateDroppedFiles(List<String> paths) async {
+  if (paths.isEmpty || paths.length > maxBatchFiles) {
+    throw FormatException('Choose 1 to $maxBatchFiles files.');
   }
-  final file = File(paths.single);
-  if (await FileSystemEntity.type(file.path) != FileSystemEntityType.file) {
-    throw const FormatException('Choose a readable file, not a folder.');
+  final files = <File>[];
+  for (final path in paths) {
+    if (path.trim().isEmpty || await FileSystemEntity.type(path) != FileSystemEntityType.file) {
+      throw const FormatException('Choose readable files, not folders.');
+    }
+    files.add(File(path));
   }
-  return file;
+  return files;
 }
 
 class FileDropZone extends StatefulWidget {
@@ -61,7 +66,7 @@ class _FileDropZoneState extends State<FileDropZone> {
         if (!widget.hasFile || active) ...[
           Icon(Icons.file_upload_outlined, size: 32, color: colors.primary),
           const SizedBox(height: 6),
-          Text(active ? 'Drop to select' : 'Drop file here',
+          AppText(active ? 'Drop to select' : 'Drop files here',
             textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 12),
         ],
