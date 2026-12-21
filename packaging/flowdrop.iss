@@ -1,12 +1,12 @@
 [Setup]
 AppId={{5FC04EB2-3D6F-4C9F-985C-DFCA5A22B211}
 AppName=FlowDrop
-AppVersion=0.4.2
+AppVersion=0.5.0
 DefaultDirName={localappdata}\Programs\FlowDrop
 DefaultGroupName=FlowDrop
 OutputDir=..\dist
 OutputBaseFilename=FlowDrop-Setup-Windows-x64
-Compression=lzma2
+Compression=lzma2/ultra64
 SolidCompression=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible

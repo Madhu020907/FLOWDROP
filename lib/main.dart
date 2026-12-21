@@ -14,6 +14,7 @@ import 'discovery.dart';
 import 'local_state.dart';
 import 'open_received.dart';
 import 'file_drop_zone.dart';
+import 'app_language.dart';
 
 typedef DeviceScanner = Future<void> Function(void Function(NearbyDevice) onDevice);
 
@@ -23,14 +24,36 @@ typedef TransferSender = Future<void> Function({
   required Progress progress,
 });
 
+typedef BatchSender = Future<void> Function({
+  required String address, required String deviceName, required PairingApproval approve,
+  required List<TransferItem> items, required Progress progress,
+});
+typedef ReceiverFactory = ReceiverControl Function(Directory directory, Progress progress,
+  void Function(String) onMessage, String deviceName, PairingApproval approve,
+  Future<void> Function(ReceivedFile) onReceived);
+
+class _SelectedFile {
+  const _SelectedFile(this.file, this.size);
+  final File file;
+  final int size;
+}
+
+class _ActivityFile {
+  _ActivityFile(this.name, this.total, this.done);
+  final String name;
+  int total, done;
+}
+
 void main() => runApp(const FlowDrop());
 
 class FlowDrop extends StatefulWidget {
-  const FlowDrop({super.key, this.loadLocalSettings = true, this.deviceScanner, this.sender, this.historyOpener, this.initialHistory = const []});
+  const FlowDrop({super.key, this.loadLocalSettings = true, this.deviceScanner, this.sender, this.historyOpener, this.initialHistory = const [], this.batchSender, this.receiverFactory});
   // Disabling native platform calls makes the interface easy to widget-test.
   final bool loadLocalSettings;
   final DeviceScanner? deviceScanner;
   final TransferSender? sender;
+  final BatchSender? batchSender;
+  final ReceiverFactory? receiverFactory;
   final HistoryOpener? historyOpener;
   final List<ReceivedFile> initialHistory;
   @override
@@ -40,7 +63,8 @@ class FlowDrop extends StatefulWidget {
 class _FlowDropState extends State<FlowDrop> {
   Appearance _appearance = Appearance.automatic;
   LocalState? _store;
-  bool _themeChanged = false;
+  bool _themeChanged = false, _languageChanged = false;
+  AppLanguage _language = AppLanguage.english;
 
   ThemeMode get _mode => switch (_appearance) {
     Appearance.automatic => ThemeMode.system,
@@ -58,6 +82,9 @@ class _FlowDropState extends State<FlowDrop> {
     try {
       _store = LocalState(await getApplicationSupportDirectory());
       final value = await _store!.read('theme.txt');
+      final lang = await _store!.read('language.txt');
+      if (mounted && !_languageChanged) setState(() => _language = AppLanguage.values.firstWhere(
+        (choice) => choice.name == lang, orElse: () => AppLanguage.english));
       if (mounted && !_themeChanged) {
         setState(() => _appearance = Appearance.values.firstWhere(
           (choice) => choice.name == value, orElse: () => Appearance.automatic));
@@ -73,6 +100,18 @@ class _FlowDropState extends State<FlowDrop> {
       try {
         final store = _store ??= LocalState(await getApplicationSupportDirectory());
         await store.write('theme.txt', _appearance.name);
+      } catch (_) {}
+    }());
+  }
+
+  void _changeLanguage(AppLanguage language) {
+    _languageChanged = true;
+    setState(() => _language = language);
+    if (!widget.loadLocalSettings) return;
+    unawaited(() async {
+      try {
+        final store = _store ??= LocalState(await getApplicationSupportDirectory());
+        await store.write('language.txt', language.name);
       } catch (_) {}
     }());
   }
@@ -116,8 +155,10 @@ class _FlowDropState extends State<FlowDrop> {
     theme: _theme(Brightness.light),
     darkTheme: _theme(Brightness.dark),
     themeMode: _mode,
+    builder: (_, child) => LanguageScope(language: _language, child: child!),
     home: Dashboard(
       appearance: _appearance, onThemeChange: _changeTheme, sender: widget.sender,
+      language: _language, onLanguageChange: _changeLanguage, batchSender: widget.batchSender, receiverFactory: widget.receiverFactory,
       initializeNative: widget.loadLocalSettings,
       historyOpener: widget.historyOpener, initialHistory: widget.initialHistory,
       deviceScanner: widget.deviceScanner,
@@ -128,7 +169,11 @@ class _FlowDropState extends State<FlowDrop> {
 enum ShareKind { file, text }
 
 class Dashboard extends StatefulWidget {
-  const Dashboard({super.key, required this.appearance, required this.onThemeChange, this.initializeNative = true, this.deviceScanner, this.sender, this.historyOpener, this.initialHistory = const []});
+  const Dashboard({super.key, required this.appearance, required this.onThemeChange, this.initializeNative = true, this.deviceScanner, this.sender, this.historyOpener, this.initialHistory = const [], required this.language, required this.onLanguageChange, this.batchSender, this.receiverFactory});
+  final AppLanguage language;
+  final ValueChanged<AppLanguage> onLanguageChange;
+  final BatchSender? batchSender;
+  final ReceiverFactory? receiverFactory;
   final Appearance appearance;
   final ValueChanged<Appearance> onThemeChange;
   final TransferSender? sender;
@@ -146,10 +191,11 @@ class _DashboardState extends State<Dashboard> {
   final faqSearch = TextEditingController();
   final probeIp = TextEditingController();
 
-  Receiver? receiver;
+  ReceiverControl? receiver;
   Directory? destination;
-  File? picked;
-  int? pickedSize;
+  final List<_SelectedFile> picked = [];
+  final List<_ActivityFile> activity = [];
+  bool receiveRequested = false;
   List<String> addresses = [];
   String status = 'Ready to transfer.';
   String? probeResult;
@@ -174,7 +220,7 @@ class _DashboardState extends State<Dashboard> {
 
   bool get receiving => receiver?.running == true;
   bool get busy => loading || receiving || sending || starting || choosing;
-  bool get hasContent => shareKind == ShareKind.file ? picked != null : message.text.isNotEmpty;
+  bool get hasContent => shareKind == ShareKind.file ? picked.isNotEmpty : message.text.isNotEmpty;
   bool get canSend => !busy && ip.text.trim().isNotEmpty &&
       (selectedDevice != null || manualConnection) &&
       hasContent;
@@ -183,6 +229,7 @@ class _DashboardState extends State<Dashboard> {
   void initState() {
     super.initState();
     history.addAll(widget.initialHistory);
+    if (!widget.initializeNative && widget.receiverFactory != null) destination = Directory.systemTemp;
     if (widget.initializeNative) {
       loading = true;
       unawaited(initialize());
@@ -192,11 +239,16 @@ class _DashboardState extends State<Dashboard> {
   }
 
   void navigate(int value) {
-    setState(() {
-      page = value;
-      if (value < 3) lastMainPage = value;
-    });
-    if (value == 0 && (widget.initializeNative || widget.deviceScanner != null) && !busy) scanDevices();
+    if (value != page) {
+      setState(() {
+        if (page == 1 && value != 1) { activity.clear(); filename = ''; }
+        page = value;
+        receiveRequested = value == 1;
+        if (value < 3) lastMainPage = value;
+      });
+    }
+    unawaited(syncReceiver());
+    if (value == 0 && !busy && (widget.initializeNative || widget.deviceScanner != null)) scanDevices();
   }
 
   Future<bool> ensureNetworkPermission() async {
@@ -252,7 +304,7 @@ class _DashboardState extends State<Dashboard> {
       unawaited(send());
     } else {
       report('Choose a file or enter text, then tap the receiver to send.');
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Choose what to share first.')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: AppText('Choose what to share first.')));
     }
   }
 
@@ -305,10 +357,11 @@ class _DashboardState extends State<Dashboard> {
     setState(() => loading = false);
     unawaited(refreshAddresses());
     if (page == 0) unawaited(scanDevices());
+    if (page == 1) unawaited(syncReceiver());
   }
 
   void notify(String message) {
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: AppText(message)));
   }
 
   Future<void> changeDeviceName(String name) async {
@@ -348,21 +401,21 @@ class _DashboardState extends State<Dashboard> {
       title: Text(record.name, maxLines: 3, overflow: TextOverflow.ellipsis),
       content: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min, children: [
-          Text('${_formatBytes(record.size)} · ${record.sender}'),
+          AppText('${_formatBytes(record.size)} · ${record.sender}'),
           const SizedBox(height: 8),
           Text(record.receivedAt.toLocal().toString().split('.')[0]),
           const SizedBox(height: 8),
           SelectableText('Sender IP: ${record.address}'),
           const SizedBox(height: 8),
-          const Text('Saved location'),
+          const AppText('Saved location'),
           _copyRow(record.path, 'file path'),
         ])),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Close')),
+        TextButton(onPressed: () => Navigator.pop(dialogContext), child: const AppText('Close')),
         FilledButton.icon(onPressed: () {
           Navigator.pop(dialogContext);
           unawaited(openHistoryFile(record));
-        }, icon: const Icon(Icons.open_in_new), label: const Text('Open file')),
+        }, icon: const Icon(Icons.open_in_new), label: const AppText('Open file')),
       ],
     ));
   }
@@ -379,11 +432,11 @@ class _DashboardState extends State<Dashboard> {
   Future<void> clearHistory() async {
     if (busy) return;
     final confirmed = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
-      title: const Text('Clear received history?'),
-      content: const Text('This removes history records, not the files you received.'),
+      title: const AppText('Clear received history?'),
+      content: const AppText('This removes history records, not the files you received.'),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Clear history')),
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const AppText('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const AppText('Clear history')),
       ],
     ));
     if (confirmed != true || !mounted || busy) return;
@@ -423,7 +476,16 @@ class _DashboardState extends State<Dashboard> {
 
   void updateProgress(int done, int length, String name) {
     if (mounted) setState(() {
-      if (done == 0 || filename != name) transferStarted = DateTime.now();
+      if (done == 0 && receiving && (status == 'Transfer complete.' || problem)) {
+        activity.clear(); status = 'Receiving…'; problem = false;
+      }
+      if (done == 0 || activity.isEmpty || activity.last.name != name) {
+        activity.add(_ActivityFile(name, length, done));
+        transferStarted = DateTime.now();
+      } else {
+        activity.last.done = done;
+        activity.last.total = length;
+      }
       transferred = done;
       total = length;
       filename = name;
@@ -434,41 +496,55 @@ class _DashboardState extends State<Dashboard> {
     if (busy) return;
     setState(() => choosing = true);
     try {
-      final result = await FilePicker.platform.pickFiles(withData: false);
-      final selected = result?.files.single;
-      final filePath = selected?.path;
-      if (filePath != null && mounted) {
-        setState(() { picked = File(filePath); pickedSize = selected!.size; });
-      } else if (selected != null) {
-        report('This source did not provide a readable file. Try another file.', failed: true);
+      final result = await FilePicker.platform.pickFiles(withData: false, allowMultiple: true);
+      if (result == null) return;
+      final paths = result.files.map((file) => file.path).toList();
+      if (paths.any((path) => path == null)) throw const FormatException('Could not access a selected file.');
+      await addFiles(paths.cast<String>());
+    } catch (error) { notify(explain(error)); }
+    finally {
+      if (mounted) {
+        setState(() => choosing = false);
+        unawaited(syncReceiver());
+        if (page == 0 && picked.isNotEmpty && nearby.isEmpty) scanDevices();
       }
-    } catch (error) { report(explain(error), failed: true); }
-    finally { if (mounted) { setState(() => choosing = false); if (picked != null && nearby.isEmpty) scanDevices(); } }
+    }
+  }
+
+  Future<void> addFiles(List<String> paths) async {
+    final files = await validateDroppedFiles(paths);
+    final additions = <_SelectedFile>[];
+    final seen = picked.map((item) => p.normalize(item.file.absolute.path)).toSet();
+    for (final file in files) {
+      if (seen.add(p.normalize(file.absolute.path))) {
+        additions.add(_SelectedFile(file, await file.length()));
+      }
+    }
+    if (picked.length + additions.length > maxBatchFiles) {
+      throw FormatException('Choose 1 to $maxBatchFiles files.');
+    }
+    if (mounted && page == 0 && shareKind == ShareKind.file) {
+      setState(() {
+        picked.addAll(additions);
+        activity.clear();
+        status = 'Ready to transfer.';
+        problem = false;
+        filename = '';
+      });
+    }
   }
 
   Future<void> selectDroppedFiles(List<String> paths) async {
     if (busy || page != 0 || shareKind != ShareKind.file) return;
     setState(() => choosing = true);
-    try {
-      final file = await validateDroppedFile(paths);
-      final size = await file.length();
-      if (mounted && page == 0 && shareKind == ShareKind.file) {
-        setState(() {
-          picked = file;
-          pickedSize = size;
-          status = 'Ready to transfer.';
-          problem = false;
-          filename = '';
-        });
-      }
-    } on FormatException catch (error) {
-      notify(error.message);
-    } catch (_) {
-      notify('Could not access the dropped file.');
-    } finally {
+    try { await addFiles(paths); }
+    on FormatException catch (error) { notify(error.message); }
+    catch (_) { notify('Could not access the dropped file.'); }
+    finally {
       if (mounted) {
         setState(() => choosing = false);
-        if (page == 0 && picked != null && nearby.isEmpty) scanDevices();
+        unawaited(syncReceiver());
+        if (page == 0 && picked.isNotEmpty && nearby.isEmpty) scanDevices();
       }
     }
   }
@@ -486,7 +562,7 @@ class _DashboardState extends State<Dashboard> {
 
   Future<void> send() async {
     if (!canSend) return;
-    final file = picked;
+    final files = List<_SelectedFile>.of(picked);
     final textMode = shareKind == ShareKind.text;
     final bytes = textMode ? Uint8List.fromList(utf8.encode(message.text)) : Uint8List(0);
     final address = (selectedDevice?.address ?? ip.text).trim();
@@ -500,7 +576,7 @@ class _DashboardState extends State<Dashboard> {
       return;
     }
     setState(() {
-      sending = true; filename = ''; transferred = total = 0;
+      sending = true; filename = ''; transferred = total = 0; activity.clear();
       transferStarted = null; problem = false; status = 'Connecting securely…';
     });
     try {
@@ -509,43 +585,93 @@ class _DashboardState extends State<Dashboard> {
         return;
       }
       if (!mounted) return;
-      final name = textMode ? 'message.txt' : p.basename(file!.path);
-      await (widget.sender ?? sendTransfer)(
-        address: address, deviceName: deviceName, approve: approveConnection, name: name,
-        size: textMode ? bytes.length : await file!.length(),
-        stream: textMode ? Stream.value(bytes) : file!.openRead(),
-        progress: updateProgress,
-      );
-      report('Transfer complete. Receiver confirmed that the file was saved.');
+      final items = <TransferItem>[];
+      if (textMode) {
+        items.add(TransferItem(name: 'message.txt', size: bytes.length, openStream: () => Stream.value(bytes)));
+      } else {
+        for (final selected in files) {
+          items.add(TransferItem(name: p.basename(selected.file.path),
+            size: await selected.file.length(), openStream: selected.file.openRead));
+        }
+      }
+      if (items.length == 1) {
+        final item = items.single;
+        await (widget.sender ?? sendTransfer)(address: address, deviceName: deviceName,
+          approve: approveConnection, name: item.name, size: item.size,
+          stream: item.openStream(), progress: updateProgress);
+      } else {
+        await (widget.batchSender ?? sendBatch)(address: address, deviceName: deviceName,
+          approve: approveConnection, items: items, progress: updateProgress);
+      }
+      report(items.length == 1 ? 'Transfer complete. Receiver confirmed that the file was saved.' : 'Transfer complete. All files saved.');
     } catch (error) { report(explain(error), failed: true); }
-    finally { if (mounted) setState(() => sending = false); }
+    finally { if (mounted) { setState(() => sending = false); unawaited(syncReceiver()); } }
   }
 
   Future<void> toggleReceive() async {
-    if (starting || sending || choosing) return;
+    if (starting || sending || choosing || loading) return;
+    setState(() => receiveRequested = !receiving);
+    await syncReceiver();
+  }
+
+  // Serialize transitions even when tabs are switched rapidly while a socket
+  // is starting. A stopped tab cannot leave a listener running.
+  Future<void> syncReceiver() async {
+    if (!mounted || starting || loading || sending || choosing ||
+        (!widget.initializeNative && widget.receiverFactory == null)) return;
+    if ((page == 1 && receiveRequested) == receiving) return;
     setState(() => starting = true);
     try {
-      if (loading) return;
-      if (receiving) {
-        await receiver!.stop();
-        report('Receiver stopped.');
-      } else {
-        if (!await ensureNetworkPermission()) {
-          report('Allow local network access in Android settings.', failed: true);
-          return;
+      while (mounted) {
+        final want = page == 1 && receiveRequested;
+        if (want == receiving) break;
+        if (!want) {
+          await receiver?.stop();
+          receiver = null;
+          if (mounted) report('Receiver stopped.');
+          continue;
         }
+        if (!await ensureNetworkPermission()) {
+          receiveRequested = false;
+          report('Allow local network access in Android settings.', failed: true);
+          break;
+        }
+        if (!mounted || page != 1 || !receiveRequested) continue;
         final folder = destination;
-        if (folder == null) { report('Storage is not ready. Choose a save folder.', failed: true); return; }
+        if (folder == null) {
+          receiveRequested = false;
+          report('Storage is not ready. Choose a save folder.', failed: true);
+          break;
+        }
         setState(() {
-          filename = ''; transferred = total = 0; transferStarted = null;
+          activity.clear(); filename = ''; transferred = total = 0; transferStarted = null;
         });
-        receiver = Receiver(directory: folder, progress: updateProgress, onMessage: receiverMessage,
-          deviceName: deviceName, approve: approveConnection, onReceived: recordReceived);
-        await receiver!.start();
-        report(receiver!.discoveryAvailable ? 'Visible to nearby FlowDrop devices. Approve the incoming connection.' : 'Listening by IP. Automatic discovery could not start on this device.');
+        void onProgress(int done, int length, String name) {
+          if (mounted && page == 1 && receiveRequested) updateProgress(done, length, name);
+        }
+        void onMessage(String text) {
+          if (mounted && page == 1 && receiveRequested) receiverMessage(text);
+        }
+        final handle = widget.receiverFactory?.call(folder, onProgress, onMessage,
+          deviceName, approveConnection, recordReceived) ??
+          Receiver(directory: folder, progress: onProgress, onMessage: onMessage,
+            deviceName: deviceName, approve: approveConnection, onReceived: recordReceived);
+        receiver = handle;
+        await handle.start();
+        if (!mounted) { await handle.stop(); return; }
+        report(handle.discoveryAvailable ? 'Discoverable' : 'Listening by IP. Automatic discovery could not start on this device.', failed: !handle.discoveryAvailable);
       }
-    } catch (error) { report(explain(error), failed: true); }
-    finally { if (mounted) setState(() => starting = false); }
+    } catch (error) {
+      try { await receiver?.stop(); } catch (_) {}
+      receiver = null;
+      receiveRequested = false;
+      report(explain(error), failed: true);
+    } finally {
+      if (mounted) {
+        setState(() => starting = false);
+        if (page == 0 && !busy) scanDevices();
+      }
+    }
   }
 
   Future<void> copyValue(String value, String label) async {
@@ -553,7 +679,7 @@ class _DashboardState extends State<Dashboard> {
       await Clipboard.setData(ClipboardData(text: value));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('$label copied.')),
+          SnackBar(content: AppText('$label copied.')),
         );
       }
     } catch (_) { report('Could not access the clipboard.', failed: true); }
@@ -604,10 +730,10 @@ class _DashboardState extends State<Dashboard> {
     super.dispose();
   }
 
-  static const _destinations = [
-    NavigationDestination(icon: Icon(Icons.north_east_rounded), label: 'Send'),
-    NavigationDestination(icon: Icon(Icons.south_west_rounded), label: 'Receive'),
-    NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Settings'),
+  List<NavigationDestination> get _destinations => [
+    NavigationDestination(icon: const Icon(Icons.north_east_rounded), label: tr(context, 'Send')),
+    NavigationDestination(icon: const Icon(Icons.south_west_rounded), label: tr(context, 'Receive')),
+    NavigationDestination(icon: const Icon(Icons.settings_outlined), label: tr(context, 'Settings')),
   ];
 
   @override
@@ -618,7 +744,7 @@ class _DashboardState extends State<Dashboard> {
       final desktop = constraints.maxWidth >= 960;
       return Scaffold(
         appBar: AppBar(
-          leading: page == 3 ? IconButton(tooltip: 'Back', onPressed: () => navigate(lastMainPage), icon: const Icon(Icons.arrow_back_rounded)) : null,
+          leading: page == 3 ? IconButton(tooltip: tr(context, 'Back'), onPressed: () => navigate(lastMainPage), icon: const Icon(Icons.arrow_back_rounded)) : null,
           titleSpacing: page == 3 ? 0 : 20,
           title: Row(mainAxisSize: MainAxisSize.min, children: [
             Container(
@@ -629,14 +755,14 @@ class _DashboardState extends State<Dashboard> {
               child: Icon(Icons.compare_arrows_rounded, color: colors.onPrimary),
             ),
             const SizedBox(width: 10),
-            Text('FlowDrop', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+            AppText('FlowDrop', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
           ]),
           actions: [
             if (desktop) Padding(
               padding: const EdgeInsets.only(right: 12),
-              child: Tooltip(message: 'Encrypted transfers', child: Icon(Icons.lock_outline, size: 20, color: colors.primary)),
+              child: Tooltip(message: tr(context, 'Encrypted transfers'), child: Icon(Icons.lock_outline, size: 20, color: colors.primary)),
             ),
-            IconButton(tooltip: 'History', onPressed: () => navigate(3), icon: const Icon(Icons.history_rounded)),
+            IconButton(tooltip: tr(context, 'History'), onPressed: () => navigate(3), icon: const Icon(Icons.history_rounded)),
             const SizedBox(width: 12),
           ],
         ),
@@ -655,9 +781,9 @@ class _DashboardState extends State<Dashboard> {
                 minExtendedWidth: 178,
                 onDestinationSelected: navigate,
                 destinations: const [
-                  NavigationRailDestination(icon: Icon(Icons.north_east_rounded), label: Text('Send')),
-                  NavigationRailDestination(icon: Icon(Icons.south_west_rounded), label: Text('Receive')),
-                  NavigationRailDestination(icon: Icon(Icons.settings_outlined), label: Text('Settings')),
+                  NavigationRailDestination(icon: Icon(Icons.north_east_rounded), label: AppText('Send')),
+                  NavigationRailDestination(icon: Icon(Icons.south_west_rounded), label: AppText('Receive')),
+                  NavigationRailDestination(icon: Icon(Icons.settings_outlined), label: AppText('Settings')),
                 ],
               ),
               VerticalDivider(width: 1, color: colors.outlineVariant),
@@ -675,7 +801,7 @@ class _DashboardState extends State<Dashboard> {
                       if (page == 2) ..._settingsPage(),
                       if (page == 3) ..._historyPage(),
                       if (page < 2) ...[
-                        if (status != 'Ready to transfer.' || filename.isNotEmpty) ...[
+                        if (activity.isNotEmpty || problem || sending) ...[
                           const SizedBox(height: 12), _transferStatus(),
                         ],
                         const SizedBox(height: 12),
@@ -695,7 +821,7 @@ class _DashboardState extends State<Dashboard> {
 
   Widget _heading(String title) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
-    child: Text(title, style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+    child: AppText(title, style: Theme.of(context).textTheme.headlineMedium?.copyWith(
       fontWeight: FontWeight.w800, letterSpacing: -0.8)),
   );
 
@@ -711,7 +837,7 @@ class _DashboardState extends State<Dashboard> {
         if (title != null) ...[
           Row(children: [
             if (icon != null) ...[Icon(icon, color: colors.primary, size: 21), const SizedBox(width: 9)],
-            Expanded(child: Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700))),
+            Expanded(child: AppText(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700))),
           ]),
           const SizedBox(height: 10),
         ],
@@ -729,8 +855,8 @@ class _DashboardState extends State<Dashboard> {
       SegmentedButton<ShareKind>(
         showSelectedIcon: false,
         segments: const [
-          ButtonSegment(value: ShareKind.file, icon: Icon(Icons.insert_drive_file_outlined), label: Text('File or photo')),
-          ButtonSegment(value: ShareKind.text, icon: Icon(Icons.notes_rounded), label: Text('Text or link')),
+          ButtonSegment(value: ShareKind.file, icon: Icon(Icons.insert_drive_file_outlined), label: AppText('Files or photos')),
+          ButtonSegment(value: ShareKind.text, icon: Icon(Icons.notes_rounded), label: AppText('Text or link')),
         ],
         selected: {shareKind},
         onSelectionChanged: busy ? null : (values) { setState(() => shareKind = values.first); if (nearby.isEmpty) scanDevices(); },
@@ -743,7 +869,7 @@ class _DashboardState extends State<Dashboard> {
           controller: message, enabled: !busy, minLines: 3, maxLines: 7,
           keyboardType: TextInputType.multiline,
           onChanged: (_) => setState(() {}),
-          decoration: const InputDecoration(labelText: 'Enter text', hintText: 'Paste a message or link…', alignLabelWithHint: true),
+          decoration: InputDecoration(labelText: tr(context, 'Enter text'), hintText: tr(context, 'Paste a message or link…'), alignLabelWithHint: true),
         ),
     ]),
     const SizedBox(height: 14),
@@ -753,7 +879,7 @@ class _DashboardState extends State<Dashboard> {
     FilledButton.icon(
       onPressed: canSend ? send : null,
       icon: const Icon(Icons.north_east_rounded),
-      label: Text(sending ? 'Sending…' : shareKind == ShareKind.file ? 'Send file' : 'Send text'),
+      label: AppText(sending ? 'Sending…' : shareKind == ShareKind.file ? 'Send files' : 'Send text'),
     ),
     ],
   ];
@@ -768,10 +894,10 @@ class _DashboardState extends State<Dashboard> {
         ] else Icon(nearby.isEmpty ? Icons.wifi_find_rounded : Icons.devices_rounded,
           size: 21, color: colors.primary),
         if (!deviceScanning) const SizedBox(width: 8),
-        Expanded(child: Text(deviceScanning ? 'Scanning…' :
+        Expanded(child: AppText(deviceScanning ? 'Scanning…' :
           nearby.isEmpty ? 'No devices found' : '${nearby.length} device${nearby.length == 1 ? '' : 's'} found',
           style: const TextStyle(fontWeight: FontWeight.w600))),
-        IconButton(tooltip: 'Scan again', onPressed: busy || deviceScanning ? null : scanDevices, icon: const Icon(Icons.refresh_rounded)),
+        IconButton(tooltip: tr(context, 'Scan again'), onPressed: busy || deviceScanning ? null : scanDevices, icon: const Icon(Icons.refresh_rounded)),
       ]),
       for (final device in nearby) ...[
         const SizedBox(height: 12),
@@ -784,7 +910,7 @@ class _DashboardState extends State<Dashboard> {
             onTap: busy ? null : () => chooseNearby(device),
             leading: const Icon(Icons.devices_other),
             title: Text(device.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: sending && selectedDevice?.address == device.address ? const Text('Connecting…') : null,
+            subtitle: sending && selectedDevice?.address == device.address ? const AppText('Connecting…') : null,
             trailing: Icon(selectedDevice?.address == device.address && !manualConnection ?
               Icons.check_circle_rounded : Icons.chevron_right_rounded),
           ),
@@ -802,13 +928,13 @@ class _DashboardState extends State<Dashboard> {
             key: const Key('manual-fallback'),
             onPressed: busy ? null : openManualConnection,
             icon: Icon(Icons.link_rounded, color: colors.onTertiaryContainer),
-            label: Text('Connect manually',
+            label: AppText('Connect manually',
               style: TextStyle(color: colors.onTertiaryContainer, fontWeight: FontWeight.w800, decoration: TextDecoration.underline)),
           ),
         ),
       ] else if (!manualConnection && (nearby.isNotEmpty || (!deviceScanning && !scanFinished))) ...[
         const SizedBox(height: 8),
-        TextButton(onPressed: busy ? null : openManualConnection, child: const Text('Connect manually by IP')),
+        TextButton(onPressed: busy ? null : openManualConnection, child: const AppText('Connect manually by IP')),
       ],
       if (manualConnection) ...[
         const SizedBox(height: 14),
@@ -816,15 +942,15 @@ class _DashboardState extends State<Dashboard> {
           controller: ip, enabled: !busy, autocorrect: false,
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
-            labelText: 'Receiver IPv4 address', hintText: '192.168.1.12',
+            labelText: tr(context, 'Receiver IPv4 address'), hintText: '192.168.1.12',
             prefixIcon: const Icon(Icons.lan_outlined),
-            suffixIcon: IconButton(tooltip: 'Paste IP address', onPressed: busy ? null : () => pasteValue(ip), icon: const Icon(Icons.content_paste_rounded)),
+            suffixIcon: IconButton(tooltip: tr(context, 'Paste IP address'), onPressed: busy ? null : () => pasteValue(ip), icon: const Icon(Icons.content_paste_rounded)),
           ),
         ),
         TextButton(onPressed: busy ? null : () {
           setState(() { manualConnection = false; selectedDevice = null; ip.clear(); });
           scanDevices();
-        }, child: const Text('Back to nearby devices')),
+        }, child: const AppText('Back to nearby devices')),
       ],
     ]);
   }
@@ -837,7 +963,7 @@ class _DashboardState extends State<Dashboard> {
     return FileDropZone(
       enabled: !busy,
       nativeDrop: native,
-      hasFile: picked != null,
+      hasFile: picked.isNotEmpty,
       onFiles: selectDroppedFiles,
       child: _fileSelection(),
     );
@@ -845,45 +971,34 @@ class _DashboardState extends State<Dashboard> {
 
   Widget _fileSelection() {
     final colors = Theme.of(context).colorScheme;
-    final file = picked;
-    if (file == null) return OutlinedButton.icon(
-      onPressed: busy ? null : choose,
-      icon: const Icon(Icons.folder_open_outlined),
-      label: Text(choosing ? 'Opening picker…' : 'Browse files'),
-    );
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colors.outlineVariant),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (picked.isNotEmpty) ...[
         Row(children: [
-          Container(
-            width: 48, height: 48, alignment: Alignment.center,
-            decoration: BoxDecoration(color: colors.primaryContainer, borderRadius: BorderRadius.circular(14)),
-            child: Icon(Icons.description_outlined, color: colors.onPrimaryContainer),
-          ),
-          const SizedBox(width: 12),
-          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(p.basename(file.path),
-              maxLines: 2, overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 3),
-            Text(_formatBytes(pickedSize ?? 0),
-              style: TextStyle(color: colors.onSurfaceVariant)),
-          ])),
-          IconButton(tooltip: 'Remove selected file', onPressed: busy ? null : () => setState(() { picked = null; pickedSize = null; }), icon: const Icon(Icons.close)),
+          Expanded(child: AppText('${picked.length} · ${_formatBytes(picked.fold<int>(0, (sum, item) => sum + item.size))}',
+            style: Theme.of(context).textTheme.titleSmall)),
+          IconButton(tooltip: tr(context, 'Clear selection'), onPressed: busy ? null : () => setState(picked.clear),
+            icon: const Icon(Icons.clear_all_rounded)),
         ]),
-        const SizedBox(height: 14),
-        OutlinedButton.icon(
-          onPressed: busy ? null : choose,
-          icon: const Icon(Icons.folder_open_outlined),
-          label: Text(choosing ? 'Opening picker…' : 'Choose another file'),
-        ),
-      ]),
-    );
+        // Cap height so nearby devices stay accessible with large batches.
+        ConstrainedBox(constraints: const BoxConstraints(maxHeight: 210),
+          child: ListView.builder(shrinkWrap: true, itemCount: picked.length,
+            itemBuilder: (context, index) {
+              final item = picked[index];
+              return Material(color: colors.surfaceContainerLow, child: ListTile(
+                dense: true, contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                leading: const Icon(Icons.description_outlined),
+                title: Text(p.basename(item.file.path), maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: Text(_formatBytes(item.size)),
+                trailing: IconButton(tooltip: tr(context, 'Remove selected file'),
+                  onPressed: busy ? null : () => setState(() => picked.removeAt(index)),
+                  icon: const Icon(Icons.close)),
+              ));
+            })),
+        const SizedBox(height: 10),
+      ],
+      OutlinedButton.icon(onPressed: busy ? null : choose, icon: const Icon(Icons.folder_open_outlined),
+        label: AppText(choosing ? 'Opening picker…' : picked.isEmpty ? 'Browse files' : 'Add files')),
+    ]);
   }
 
   List<Widget> _receivePage() {
@@ -909,40 +1024,43 @@ class _DashboardState extends State<Dashboard> {
               Text(deviceName,
                 style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(height: 4),
-              Text(receiving ? 'Discoverable' : 'Offline'),
+              AppText(receiving ? (receiver!.discoveryAvailable ? 'Discoverable' : 'Listening by IP') : 'Offline'),
             ])),
           ]),
           const SizedBox(height: 20),
           FilledButton.icon(
             onPressed: loading || starting || sending || choosing || (!receiving && destination == null) ? null : toggleReceive,
             icon: Icon(receiving ? Icons.stop_circle_outlined : Icons.play_arrow_rounded),
-            label: Text(starting ? 'Please wait…' : receiving ? 'Stop receiving' : 'Start receiving'),
+            label: AppText(starting ? 'Please wait…' : receiving ? 'Stop receiving' : 'Start receiving'),
           ),
         ]),
       ),
       const SizedBox(height: 14),
-      _panel(title: 'Save destination', icon: Icons.folder_outlined, children: [
-        SelectableText(destination?.path ?? 'Storage is loading…'),
-        const SizedBox(height: 12),
-        OutlinedButton.icon(onPressed: busy ? null : pickDestination, icon: const Icon(Icons.folder_open_outlined), label: const Text('Change save folder')),
+      _panel(children: [
+        Material(color: Colors.transparent, child: ExpansionTile(title: const AppText('Save destination'), tilePadding: EdgeInsets.zero,
+          children: [SelectableText(destination?.path ?? tr(context, 'Storage is loading…'))])),
       ]),
     ];
   }
 
   Widget _connectionDetails() {
     final colors = Theme.of(context).colorScheme;
-    return _panel(title: 'Connection details', icon: Icons.lan_outlined, children: [
+    return _panel(children: [
+      Material(color: Colors.transparent, child: ExpansionTile(
+        title: const AppText('Connection details'), leading: const Icon(Icons.lan_outlined),
+        tilePadding: EdgeInsets.zero, children: [
         Row(children: [
-          Expanded(child: Text('Local IPv4 addresses', style: TextStyle(color: colors.onSurfaceVariant))),
-          IconButton(tooltip: 'Refresh network addresses', onPressed: scanning ? null : refreshAddresses, icon: const Icon(Icons.refresh_rounded)),
+          Expanded(child: AppText('Local IPv4 addresses', style: TextStyle(color: colors.onSurfaceVariant))),
+          IconButton(tooltip: tr(context, 'Refresh network addresses'), onPressed: scanning ? null : refreshAddresses, icon: const Icon(Icons.refresh_rounded)),
         ]),
-        if (addresses.isEmpty) Text(scanning ? 'Checking network…' : 'No local IPv4 address found. Connect to a local network.'),
+        if (addresses.isEmpty) AppText(scanning ? 'Checking network…' : 'No local IPv4 address found. Connect to a local network.'),
         for (final address in addresses) _copyRow(address, 'IP address'),
         if (page == 0) ...[
           const Divider(height: 20),
           _copyRow(deviceName, 'device name'),
         ],
-      ]);
+      ])),
+    ]);
   }
 
   Widget _copyRow(String value, String label) => Row(children: [
@@ -958,7 +1076,7 @@ class _DashboardState extends State<Dashboard> {
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Icon(icon, color: colors.primary, size: 20),
         const SizedBox(width: 10),
-        Expanded(child: Text(text)),
+        Expanded(child: AppText(text)),
       ]),
     );
   }
@@ -968,13 +1086,13 @@ class _DashboardState extends State<Dashboard> {
     final query = faqSearch.text.trim().toLowerCase();
     final visible = _faqs.where((item) =>
       (faqCategory == 'All' || faqCategory == item.category) &&
-      (query.isEmpty || '${item.question} ${item.answer} ${item.category}'.toLowerCase().contains(query))
+      (query.isEmpty || '${item.question} ${item.answer} ${item.category} ${tr(context, item.question)} ${tr(context, item.answer)} ${tr(context, item.category)}'.toLowerCase().contains(query))
     ).toList();
     return [
       _panel(title: 'Appearance', icon: Icons.palette_outlined, children: [
         Wrap(spacing: 8, runSpacing: 8, children: [
           for (final option in Appearance.values) ChoiceChip(
-            label: Text(switch (option) {
+            label: AppText(switch (option) {
               Appearance.automatic => 'Automatic',
               Appearance.light => 'Light',
               Appearance.dark => 'Dark',
@@ -989,15 +1107,23 @@ class _DashboardState extends State<Dashboard> {
       _panel(title: 'Your device', icon: Icons.devices_outlined, children: [
         Row(children: [
           Expanded(child: SelectableText(deviceName, style: const TextStyle(fontWeight: FontWeight.w700))),
-          IconButton(tooltip: 'Edit name', onPressed: busy ? null : editDeviceName, icon: const Icon(Icons.edit_outlined)),
-          IconButton(tooltip: 'Generate new name', onPressed: busy ? null : regenerateName, icon: const Icon(Icons.shuffle_rounded)),
+          IconButton(tooltip: tr(context, 'Edit name'), onPressed: busy ? null : editDeviceName, icon: const Icon(Icons.edit_outlined)),
+          IconButton(tooltip: tr(context, 'Generate new name'), onPressed: busy ? null : regenerateName, icon: const Icon(Icons.shuffle_rounded)),
         ]),
+      ]),
+      const SizedBox(height: 14),
+      _panel(title: 'Language', icon: Icons.language_rounded, children: [
+        DropdownButton<AppLanguage>(
+          isExpanded: true, value: widget.language,
+          items: AppLanguage.values.map((language) => DropdownMenuItem(value: language, child: Text(language.label))).toList(),
+          onChanged: (language) { if (language != null) widget.onLanguageChange(language); },
+        ),
       ]),
       const SizedBox(height: 14),
       _panel(title: 'Storage & history', icon: Icons.folder_outlined, children: [
         SelectableText(destination?.path ?? 'Default app folder'),
-        OutlinedButton.icon(onPressed: busy ? null : pickDestination, icon: const Icon(Icons.folder_open_outlined), label: const Text('Change save folder')),
-        OutlinedButton.icon(onPressed: history.isEmpty || busy ? null : clearHistory, icon: const Icon(Icons.delete_outline), label: const Text('Clear history')),
+        OutlinedButton.icon(onPressed: busy ? null : pickDestination, icon: const Icon(Icons.folder_open_outlined), label: const AppText('Change save folder')),
+        OutlinedButton.icon(onPressed: history.isEmpty || busy ? null : clearHistory, icon: const Icon(Icons.delete_outline), label: const AppText('Clear history')),
       ]),
       const SizedBox(height: 14),
       _panel(title: 'Network check', icon: Icons.health_and_safety_outlined, children: [
@@ -1005,37 +1131,37 @@ class _DashboardState extends State<Dashboard> {
           Icon(addresses.isEmpty ? Icons.warning_amber_rounded : Icons.check_circle_outline,
             color: addresses.isEmpty ? colors.error : colors.primary),
           const SizedBox(width: 10),
-          Expanded(child: Text(addresses.isEmpty ? 'No local IPv4 addresses detected' : 'Local network addresses detected',
+          Expanded(child: AppText(addresses.isEmpty ? 'No local IPv4 addresses detected' : 'Local network addresses detected',
             style: const TextStyle(fontWeight: FontWeight.w600))),
-          IconButton(tooltip: 'Refresh', onPressed: scanning ? null : refreshAddresses, icon: const Icon(Icons.refresh_rounded)),
+          IconButton(tooltip: tr(context, 'Refresh'), onPressed: scanning ? null : refreshAddresses, icon: const Icon(Icons.refresh_rounded)),
         ]),
         if (addresses.isNotEmpty) Text(addresses.join('  ·  '), style: TextStyle(color: colors.onSurfaceVariant)),
         const SizedBox(height: 14),
         TextField(
           controller: probeIp, enabled: !busy && !checking, autocorrect: false,
           onChanged: (_) => setState(() => probeResult = null),
-          decoration: const InputDecoration(labelText: 'Receiver IP for connection test', hintText: '192.168.1.12'),
+          decoration: InputDecoration(labelText: tr(context, 'Receiver IP for connection test'), hintText: '192.168.1.12'),
         ),
         const SizedBox(height: 12),
         OutlinedButton.icon(
           onPressed: checking || busy || probeIp.text.trim().isEmpty ? null : testConnection,
           icon: const Icon(Icons.network_check_rounded),
-          label: Text(checking ? 'Checking…' : 'Test connection'),
+          label: AppText(checking ? 'Checking…' : 'Test connection'),
         ),
         if (probeResult != null) ...[
           const SizedBox(height: 10), _notice(probeResult!, Icons.info_outline),
         ],
       ]),
       const SizedBox(height: 24),
-      Text('Frequently asked questions', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+      AppText('Frequently asked questions', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
       const SizedBox(height: 12),
       TextField(
         controller: faqSearch,
         onChanged: (_) => setState(() {}),
         decoration: InputDecoration(
-          labelText: 'Search FAQs', hintText: 'Firewall, discovery, storage…',
+          labelText: tr(context, 'Search FAQs'), hintText: tr(context, 'Firewall, discovery, storage…'),
           prefixIcon: const Icon(Icons.search_rounded),
-          suffixIcon: faqSearch.text.isEmpty ? null : IconButton(tooltip: 'Clear search', onPressed: () => setState(faqSearch.clear), icon: const Icon(Icons.close)),
+          suffixIcon: faqSearch.text.isEmpty ? null : IconButton(tooltip: tr(context, 'Clear search'), onPressed: () => setState(faqSearch.clear), icon: const Icon(Icons.close)),
         ),
       ),
       const SizedBox(height: 12),
@@ -1043,7 +1169,7 @@ class _DashboardState extends State<Dashboard> {
         spacing: 8, runSpacing: 8,
         children: ['All', 'Connection', 'Security', 'Files', 'Devices'].map((category) =>
           ChoiceChip(
-            label: Text(category), selected: faqCategory == category,
+            label: AppText(category), selected: faqCategory == category,
             onSelected: (_) => setState(() => faqCategory = category),
           ),
         ).toList(),
@@ -1061,11 +1187,11 @@ class _DashboardState extends State<Dashboard> {
             key: ValueKey(item.question), shape: const Border(),
             collapsedShape: const Border(),
             tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
-            title: Text(item.question, style: const TextStyle(fontWeight: FontWeight.w600)),
+            title: AppText(item.question, style: const TextStyle(fontWeight: FontWeight.w600)),
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                child: Align(alignment: Alignment.centerLeft, child: Text(item.answer)),
+                child: Align(alignment: Alignment.centerLeft, child: AppText(item.answer)),
               ),
             ],
           ),
@@ -1079,7 +1205,7 @@ class _DashboardState extends State<Dashboard> {
     if (historyWarning != null) ...[_notice(historyWarning!, Icons.warning_amber_outlined), const SizedBox(height: 12)],
     if (history.isEmpty) _panel(icon: Icons.history_rounded, title: 'No received files yet', children: [
 
-      FilledButton(onPressed: () => navigate(1), child: const Text('Go to Receive')),
+      FilledButton(onPressed: () => navigate(1), child: const AppText('Go to Receive')),
     ]),
     for (final record in history) Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -1087,12 +1213,12 @@ class _DashboardState extends State<Dashboard> {
         Material(color: Colors.transparent, child: ListTile(
           leading: const Icon(Icons.description_outlined),
           title: Text(record.name, maxLines: 2, overflow: TextOverflow.ellipsis),
-          subtitle: Text('${_formatBytes(record.size)} · ${record.sender}'),
+          subtitle: AppText('${_formatBytes(record.size)} · ${record.sender}'),
           contentPadding: EdgeInsets.zero,
           onTap: () => openHistoryFile(record),
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-            IconButton(tooltip: 'Open file', onPressed: () => openHistoryFile(record), icon: const Icon(Icons.open_in_new)),
-            IconButton(tooltip: 'Details', onPressed: () => showFileDetails(record), icon: const Icon(Icons.info_outline)),
+            IconButton(tooltip: tr(context, 'Open file'), onPressed: () => openHistoryFile(record), icon: const Icon(Icons.open_in_new)),
+            IconButton(tooltip: tr(context, 'Details'), onPressed: () => showFileDetails(record), icon: const Icon(Icons.info_outline)),
           ]),
         )),
       ]),
@@ -1101,28 +1227,31 @@ class _DashboardState extends State<Dashboard> {
 
   Widget _transferStatus() {
     final colors = Theme.of(context).colorScheme;
-    final ratio = total > 0 ? (transferred / total).clamp(0.0, 1.0).toDouble() : null;
     final started = transferStarted;
     final seconds = started == null ? 0.0 : DateTime.now().difference(started).inMilliseconds / 1000;
     final speed = seconds > 0 && transferred > 0 ? transferred / seconds : 0.0;
     return _panel(title: 'Transfer activity', icon: Icons.swap_vert_rounded, children: [
-      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Icon(problem ? Icons.error_outline_rounded : Icons.info_outline, color: problem ? colors.error : colors.primary, size: 19),
-        const SizedBox(width: 8),
-        Expanded(child: SelectableText(status)),
-      ]),
-      if (filename.isNotEmpty) ...[
-        const SizedBox(height: 14),
-        Text(filename, overflow: TextOverflow.ellipsis, maxLines: 1, style: const TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 8),
-        LinearProgressIndicator(value: total == 0 ? (sending ? null : 1) : ratio, borderRadius: BorderRadius.circular(6), minHeight: 8),
-        const SizedBox(height: 9),
-        Wrap(spacing: 12, runSpacing: 4, children: [
-          Text('${_formatBytes(transferred)} / ${_formatBytes(total)}'),
-          if (ratio != null) Text('${(ratio * 100).toStringAsFixed(0)}%'),
-          if (speed > 0 && (sending || (receiving && transferred < total))) Text('${_formatBytes(speed.toInt())}/s'),
-        ]),
+      for (final item in activity) ...[
+        Text(item.name, overflow: TextOverflow.ellipsis, maxLines: 1, style: const TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 6),
+        LinearProgressIndicator(value: item.total == 0 ? 1 : (item.done / item.total).clamp(0.0, 1.0).toDouble(),
+          borderRadius: BorderRadius.circular(6), minHeight: 8),
+        const SizedBox(height: 10),
       ],
+      if (problem || activity.isEmpty) Row(children: [
+        Icon(problem ? Icons.error_outline : Icons.info_outline, color: problem ? colors.error : colors.primary, size: 18),
+        const SizedBox(width: 8), Expanded(child: AppText(status)),
+      ]),
+      if (activity.isNotEmpty) Material(color: Colors.transparent, child: ExpansionTile(
+        tilePadding: EdgeInsets.zero,
+        title: const AppText('Details'),
+        children: [
+          AppText(status),
+          for (final item in activity) Align(alignment: Alignment.centerLeft,
+            child: AppText('${item.name}: ${_formatBytes(item.done)} / ${_formatBytes(item.total)}')),
+          if (speed > 0 && (sending || receiving)) AppText('${_formatBytes(speed.toInt())}/s'),
+        ],
+      )),
     ]);
   }
 }
@@ -1146,10 +1275,10 @@ class _DeviceNameDialogState extends State<DeviceNameDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Edit device name'),
+    title: const AppText('Edit device name'),
     content: Form(key: form, child: TextFormField(
       controller: controller, autofocus: true, maxLength: 48,
-      decoration: const InputDecoration(labelText: 'Device name'),
+      decoration: InputDecoration(labelText: tr(context, 'Device name')),
       textInputAction: TextInputAction.done,
       onFieldSubmitted: (_) => save(),
       validator: (value) {
@@ -1160,8 +1289,8 @@ class _DeviceNameDialogState extends State<DeviceNameDialog> {
       },
     )),
     actions: [
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-      FilledButton(onPressed: save, child: const Text('Save')),
+      TextButton(onPressed: () => Navigator.pop(context), child: const AppText('Cancel')),
+      FilledButton(onPressed: save, child: const AppText('Save')),
     ],
   );
 }
@@ -1200,23 +1329,23 @@ class _ConnectionApprovalDialogState extends State<ConnectionApprovalDialog> {
     final prompt = widget.prompt;
     return AlertDialog(
       icon: const Icon(Icons.verified_user_outlined),
-      title: Text(prompt.incoming ? 'Incoming connection' : 'Verify secure connection'),
+      title: AppText(prompt.incoming ? 'Incoming connection' : 'Verify secure connection'),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
         Text(prompt.deviceName, style: const TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 12),
-        const Text('Compare the entire code on both devices.',
+        const AppText('Compare the entire code on both devices.',
           textAlign: TextAlign.center),
         const SizedBox(height: 16),
         SelectableText(prompt.code, textAlign: TextAlign.center,
           style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, letterSpacing: 1,
             color: Theme.of(context).colorScheme.primary)),
         const SizedBox(height: 12),
-        const Text('Approve only if all groups match and you recognize the device.',
+        const AppText('Approve only if all groups match and you recognize the device.',
           textAlign: TextAlign.center),
       ]),
       actions: [
-        TextButton(onPressed: () => close(false), child: const Text('Cancel')),
-        FilledButton(onPressed: () => close(true), child: const Text('Codes match')),
+        TextButton(onPressed: () => close(false), child: const AppText('Cancel')),
+        FilledButton(onPressed: () => close(true), child: const AppText('Codes match')),
       ],
     );
   }
@@ -1236,7 +1365,7 @@ class _Faq {
 
 const _faqs = [
   _Faq('Connection', 'Why can’t the devices connect?',
-    'Start receiving on the other device and scan nearby devices. After 10 seconds with no results, use the highlighted manual link and enter its local IPv4 address. Both devices must be reachable on the same LAN, Wi-Fi, Ethernet network or hotspot. Guest Wi-Fi, isolation and some VPNs block connections.'),
+    'Open Receive on the other device and scan nearby devices. After 10 seconds with no results, use the highlighted manual link and enter its local IPv4 address. Both devices must be reachable on the same LAN, Wi-Fi, Ethernet network or hotspot. Guest Wi-Fi, isolation and some VPNs block connections.'),
   _Faq('Connection', 'Windows firewall is blocking FlowDrop',
     'When Windows requests network access, allow FlowDrop on a trusted private network. Check that TCP port 53317 is reachable and UDP port 53318 is allowed for discovery. Do not disable your firewall or forward this port to the internet.'),
   _Faq('Connection', 'Does FlowDrop need the internet?',
@@ -1248,11 +1377,11 @@ const _faqs = [
   _Faq('Files', 'Where is my received-file history?',
     'Tap History, then tap a filename to open it. Use Details to view the sender, time, size and saved path. Clearing history in Settings leaves the files untouched.'),
   _Faq('Files', 'Where are received files saved?',
-    'The receive screen shows your current save folder. Choose Change save folder before starting a session. On Android, folder access depends on the device and file picker; the default can be an app-private location.'),
+    'Expand Save destination on Receive to view the folder. Change the folder in Settings before opening Receive. On Android, folder access depends on the device and file picker; the default can be an app-private location.'),
   _Faq('Files', 'Why did a large transfer stop?',
     'Check available storage on both devices, keep FlowDrop active, avoid switching networks and check your connection. The app streams encrypted 1 MiB chunks. Interrupted transfers remove partial files and must be restarted; 100 GB transfers are not yet benchmarked.'),
   _Faq('Files', 'Can I share folders or several files?',
-    'This preview sends one file, photo, video or text message per session. Folder sharing, multi-file batches and resume are planned rather than available now.'),
+    'Choose or drop several files to send them in one secure session. Folder sharing and resume are not yet available.'),
   _Faq('Devices', 'Can I use my phone’s hotspot?',
     'Yes, if your hotspot allows clients to reach each other or the receiving host. Connect both to the local network and scan. If automatic discovery fails, use the receiver’s IP address.'),
   _Faq('Devices', 'Which operating systems are supported?',

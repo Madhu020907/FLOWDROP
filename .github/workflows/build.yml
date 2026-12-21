@@ -42,13 +42,19 @@ jobs:
           PY
       - run: flutter test
         working-directory: buildapp
-      - run: flutter build apk --release
+      - run: flutter build apk --release --split-per-abi
         working-directory: buildapp
-      - run: mkdir -p dist && cp buildapp/build/app/outputs/flutter-apk/app-release.apk dist/FlowDrop-Android.apk
+      - name: Package architecture-specific APKs
+        run: |
+          mkdir -p dist
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            cp "buildapp/build/app/outputs/flutter-apk/app-${abi}-release.apk" "dist/FlowDrop-Android-${abi}.apk"
+          done
+          ls -l dist
       - uses: actions/upload-artifact@v4
         with:
           name: FlowDrop-Android
-          path: dist/FlowDrop-Android.apk
+          path: dist/FlowDrop-Android-*.apk
           if-no-files-found: error
   windows:
     runs-on: windows-latest
@@ -84,21 +90,33 @@ jobs:
         with:
           path: release
           merge-multiple: true
+      - name: Audit download sizes
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          for path in sorted(Path("release").iterdir()):
+              if path.is_file():
+                  size = path.stat().st_size
+                  print(f"{path.name}: {size:,} bytes ({size / 1_000_000:.2f} MB)")
+                  if size >= 15_000_000:
+                      print(f"::warning::{path.name} exceeds the 15 MB download target")
+          PY
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.2
+          tag_name: v0.5.0
           target_commitish: ${{ github.sha }}
-          name: FlowDrop 0.4.2 encrypted preview
+          name: FlowDrop 0.5.0 encrypted preview
           prerelease: true
           body: |
-            Preview builds: Windows x64 unsigned installer and Android test-signed APK.
+            Preview builds: Windows x64 unsigned installer and Android test-signed APKs. Choose arm64-v8a for most phones, armeabi-v7a for older 32-bit phones, or x86_64 for x86 emulators.
             Direct LAN file and text sharing with authenticated AES-256-GCM chunks.
             Nearby UDP discovery, ten-second highlighted manual IP fallback, and automatic X25519 key agreement with two-sided approval. No typed pairing secret.
             Persistent random device names, one-tap nearby sending after connection approval, received-file history, four theme modes, and unified Settings with FAQs.
             Compact interface, editable device names, and open saved history files with installed viewers.
-            Settings beside Send and Receive. Windows drag-and-drop file selection without loading contents into memory.
-            Compatible with v0.3.0, v0.4.0 and v0.4.1. Not security-audited or benchmarked for 100 GB.
+            Drop or browse multiple files (up to 128) in a single encrypted transfer; repeated drops append to the selection. Receive starts automatically and stops on leaving the tab, interrupting any active reception. Activity shows filenames and progress bars with expandable details. English, Hindi and Telugu interface labels; technical messages may remain in English.
+            Architecture-specific, compressed APKs reduce download size; installed app size is larger.
+            Single-file compatibility with v0.3.0–v0.4.2; both devices need v0.5.0 for batches. Not security-audited or benchmarked for 100 GB.
           files: |
-            release/FlowDrop-Android.apk
+            release/FlowDrop-Android-*.apk
             release/FlowDrop-Setup-Windows-x64.exe
           fail_on_unmatched_files: true

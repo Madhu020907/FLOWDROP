@@ -63,6 +63,36 @@ void main() {
     }
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('encrypted batch preserves all file bytes including duplicate names and empty files', () async {
+    final dir = await Directory.systemTemp.createTemp('flowdrop-batch');
+    final records = <ReceivedFile>[];
+    final progressNames = <String>[];
+    var approvals = 0;
+    final receiver = Receiver(directory: dir, deviceName: 'Batch receiver',
+      progress: (done, total, name) { if (done == 0) progressNames.add(name); },
+      onMessage: (_) {}, approve: (_) async { approvals++; return true; },
+      onReceived: (record) async { records.add(record); });
+    try {
+      await receiver.start();
+      final payloads = <List<int>>[List.generate(chunkSize + 3, (i) => i % 251), [5, 6], []];
+      final names = ['same.bin', 'same.bin', 'empty.txt'];
+      await sendBatch(address: '127.0.0.1', deviceName: 'Sender', approve: (_) async => true,
+        items: List.generate(names.length, (i) => TransferItem(name: names[i], size: payloads[i].length,
+          openStream: () => Stream.value(payloads[i]))), progress: (_, __, ___) {});
+      expect(approvals, 1);
+      expect(progressNames, names);
+      expect(records.map((r) => r.name), names);
+      expect(records.map((r) => r.path).toSet(), hasLength(3));
+      for (var i = 0; i < names.length; i++) {
+        expect(await File(records[i].path).readAsBytes(), payloads[i]);
+      }
+      expect(await dir.list().length, 3);
+    } finally {
+      await receiver.stop();
+      await dir.delete(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('declined connections cannot save a file', () async {
     final dir = await Directory.systemTemp.createTemp('flowdrop-rejected');
     final receiver = Receiver(directory: dir, deviceName: 'Rejecting receiver',

@@ -10,6 +10,8 @@ import 'local_state.dart';
 
 const port = 53317;
 const chunkSize = 1024 * 1024;
+const maxBatchFiles = 128;
+const maxTransferBytes = 1 << 50;
 const maxHeader = 64 * 1024;
 const protocol = 'FlowDrop/3';
 final _aes = AesGcm.with256bits();
@@ -34,7 +36,8 @@ class PairingPrompt {
 typedef PairingApproval = Future<bool> Function(PairingPrompt prompt);
 
 class _Session {
-  _Session(this.id, this.secret, this.prompt, this.approval, this.remote);
+  _Session(this.id, this.secret, this.prompt, this.approval, this.remote, {this.supportsBatch = false});
+  final bool supportsBatch;
   final String id;
   final Uint8List secret;
   final PairingPrompt prompt;
@@ -160,7 +163,7 @@ Future<_Session> _connect(HttpClient client, InternetAddress ip,
     if (!_same(_decode32(confirm['proof']), await _proof(secret, 'receiver-approved'))) {
       throw const FormatException('Receiver confirmation could not be authenticated.');
     }
-    return _Session(id, secret, prompt, Future.value(true), ip.address);
+    return _Session(id, secret, prompt, Future.value(true), ip.address, supportsBatch: response['batch'] == true);
   } catch (_) {
     try {
       await _postJson(client, ip, '/pair/cancel', {
@@ -255,6 +258,28 @@ String safeName(String input) {
 
 typedef Progress = void Function(int transferred, int total, String name);
 
+class TransferItem {
+  const TransferItem({required this.name, required this.size, required this.openStream});
+  final String name;
+  final int size;
+  final Stream<List<int>> Function() openStream;
+  Map<String, Object> get metadata => {'name': name, 'size': size};
+}
+
+void _validateItems(List<TransferItem> items) {
+  if (items.isEmpty || items.length > maxBatchFiles) {
+    throw FormatException('Choose 1 to $maxBatchFiles files.');
+  }
+  var total = 0;
+  for (final item in items) {
+    if (item.name.isEmpty || item.size < 0 || item.size > maxTransferBytes) {
+      throw const FormatException('Invalid file metadata.');
+    }
+    total += item.size;
+    if (total > maxTransferBytes) throw const FormatException('Unsupported total size.');
+  }
+}
+
 Future<void> sendTransfer({
   required String address,
   required String deviceName,
@@ -263,48 +288,69 @@ Future<void> sendTransfer({
   required int size,
   required Stream<List<int>> stream,
   required Progress progress,
+}) => sendBatch(address: address, deviceName: deviceName, approve: approve,
+  items: [TransferItem(name: name, size: size, openStream: () => stream)], progress: progress);
+
+/// One authenticated session, a bounded encrypted manifest, a monotonically
+/// increasing nonce across all files, and one authenticated saved receipt.
+Future<void> sendBatch({
+  required String address,
+  required String deviceName,
+  required PairingApproval approve,
+  required List<TransferItem> items,
+  required Progress progress,
 }) async {
   final ip = InternetAddress.tryParse(address.trim());
   if (ip == null || ip.type != InternetAddressType.IPv4) {
     throw const FormatException('Enter the receiver’s IPv4 address.');
   }
-  if (size < 0 || size > (1 << 50)) throw const FormatException('Unsupported size.');
+  _validateItems(items);
+  final manifest = items.length == 1 ? items.single.metadata :
+    {'files': items.map((item) => item.metadata).toList()};
+  final encoded = utf8.encode(jsonEncode(manifest));
+  if (encoded.length + 16 > maxHeader) throw const FormatException('File list is too large.');
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
   client.findProxy = (_) => 'DIRECT';
-  final reader = ByteReader(stream);
   _Session? session;
   try {
     session = await _connect(client, ip, deviceName, approve);
+    if (items.length > 1 && !session.supportsBatch) {
+      throw const FormatException('Update the receiving device to send multiple files.');
+    }
     final salt = randomBytes(32);
     final key = await deriveKey(session.secret, salt, 'data');
     final ackKey = await deriveKey(session.secret, salt, 'ack');
-    final header = await seal(key, 0, utf8.encode(jsonEncode({'name': name, 'size': size})));
-    if (header.length > maxHeader) throw const FormatException('File name is too long.');
+    final header = await seal(key, 0, encoded);
     final request = await client.postUrl(Uri(scheme: 'http', host: ip.address, port: port, path: '/receive'));
     request.followRedirects = false;
     request.bufferOutput = false;
     request.headers.set('x-flowdrop-salt', base64UrlEncode(salt));
     request.headers.set('x-flowdrop-session', session.id);
     request.headers.contentType = ContentType.binary;
-    final chunks = (size + chunkSize - 1) ~/ chunkSize;
-    request.contentLength = 4 + header.length + size + chunks * 20;
-    void addFrame(List<int> data) {
-      request.add(frameLength(data.length));
-      request.add(data);
+    request.contentLength = 4 + header.length + items.fold<int>(0,
+      (sum, item) => sum + item.size + ((item.size + chunkSize - 1) ~/ chunkSize) * 20);
+    void addFrame(List<int> bytes) {
+      request.add(frameLength(bytes.length));
+      request.add(bytes);
     }
     addFrame(header);
     await request.flush().timeout(const Duration(seconds: 60));
-    var sent = 0;
     var index = 1;
-    progress(0, size, name);
-    while (sent < size) {
-      final data = await reader.read(min(chunkSize, size - sent));
-      addFrame(await seal(key, index++, data));
-      await request.flush().timeout(const Duration(seconds: 60));
-      sent += data.length;
-      progress(sent, size, name);
+    for (final item in items) {
+      final reader = ByteReader(item.openStream());
+      try {
+        var sent = 0;
+        progress(0, item.size, item.name);
+        while (sent < item.size) {
+          final data = await reader.read(min(chunkSize, item.size - sent));
+          addFrame(await seal(key, index++, data));
+          await request.flush().timeout(const Duration(seconds: 60));
+          sent += data.length;
+          progress(sent, item.size, item.name);
+        }
+        await reader.expectEnd();
+      } finally { await reader.cancel(); }
     }
-    await reader.expectEnd();
     final response = await request.close().timeout(const Duration(seconds: 90));
     if (response.statusCode != 200) {
       throw HttpException('Receiver rejected transfer (HTTP ${response.statusCode}). Check receiver approval and storage.');
@@ -316,10 +362,7 @@ Future<void> sendTransfer({
       if (utf8.decode(await open(ackKey, 0, ack)) != 'saved') {
         throw const FormatException('Receiver did not confirm saving.');
       }
-    } finally {
-      await reply.cancel();
-    }
-    progress(size, size, name);
+    } finally { await reply.cancel(); }
   } finally {
     if (session != null) {
       try {
@@ -329,11 +372,44 @@ Future<void> sendTransfer({
       } catch (_) {}
     }
     client.close(force: true);
-    await reader.cancel();
   }
 }
 
-class Receiver {
+class _StagedFile {
+  _StagedFile(this.partial, this.target, this.name, this.size);
+  final File partial, target;
+  final String name;
+  final int size;
+}
+
+List<({String name, int size})> _readManifest(Map<String, dynamic> metadata) {
+  final Object? raw = metadata.containsKey('files') ? metadata['files'] : [metadata];
+  if (raw is! List || raw.isEmpty || raw.length > maxBatchFiles) {
+    throw const FormatException('Invalid file list.');
+  }
+  final items = <({String name, int size})>[];
+  var total = 0;
+  for (final item in raw) {
+    if (item is! Map<String, dynamic>) throw const FormatException('Invalid file metadata.');
+    final name = item['name'], size = item['size'];
+    if (name is! String || name.isEmpty || size is! int || size < 0 || size > maxTransferBytes) {
+      throw const FormatException('Invalid file metadata.');
+    }
+    total += size;
+    if (total > maxTransferBytes) throw const FormatException('Unsupported total size.');
+    items.add((name: name, size: size));
+  }
+  return items;
+}
+
+abstract interface class ReceiverControl {
+  bool get running;
+  bool get discoveryAvailable;
+  Future<void> start();
+  Future<void> stop();
+}
+
+class Receiver implements ReceiverControl {
   Receiver({required this.directory, required this.progress, required this.onMessage,
     required this.deviceName, required this.approve, this.onReceived});
   final Directory directory;
@@ -412,7 +488,7 @@ class Receiver {
         if (!accepted && identical(_pending, session)) _removePending();
       }));
       await _reply(request.response, 200, {
-        'session': id, 'publicKey': base64UrlEncode(receiverPublic), 'name': receiverName,
+        'session': id, 'publicKey': base64UrlEncode(receiverPublic), 'name': receiverName, 'batch': true,
       });
     } catch (_) {
       _removePending();
@@ -476,7 +552,7 @@ class Receiver {
     }
     _busy = true;
     final reader = ByteReader(request);
-    File? partial;
+    final staged = <_StagedFile>[];
     RandomAccessFile? output;
     try {
       final salt = base64Url.decode(request.headers.value('x-flowdrop-salt') ?? '');
@@ -485,49 +561,50 @@ class Receiver {
       final ackKey = await deriveKey(session.secret, salt, 'ack');
       final plain = await open(key, 0, await readFrame(reader, maximum: maxHeader));
       final metadata = jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
-      final size = metadata['size'];
-      final original = metadata['name'];
-      if (size is! int || size < 0 || size > (1 << 50) || original is! String || original.isEmpty) {
-        throw const FormatException('Invalid file metadata.');
-      }
-      // Consume the approved session after authenticating metadata.
+      final items = _readManifest(metadata);
       _removePending();
-      final prefix = base64UrlEncode(randomBytes(12));
-      final name = '${prefix}_${safeName(original)}';
-      final target = File(p.join(directory.path, name));
-      partial = File(p.join(directory.path, '.$prefix.part'));
-      await partial.create(exclusive: true);
-      output = await partial.open(mode: FileMode.write);
-      var received = 0;
       var index = 1;
-      progress(0, size, original);
-      while (received < size) {
-        final count = min(chunkSize, size - received);
-        final encrypted = await readFrame(reader, maximum: chunkSize + 16, exact: count + 16);
-        final plaintext = await open(key, index++, encrypted);
-        await output.writeFrom(plaintext);
-        received += count;
-        progress(received, size, original);
+      for (final item in items) {
+        if (!running) throw const FormatException('Receiver stopped.');
+        final prefix = base64UrlEncode(randomBytes(12));
+        final stage = _StagedFile(File(p.join(directory.path, '.$prefix.part')),
+          File(p.join(directory.path, '${prefix}_${safeName(item.name)}')), item.name, item.size);
+        await stage.partial.create(exclusive: true);
+        staged.add(stage);
+        output = await stage.partial.open(mode: FileMode.write);
+        var received = 0;
+        progress(0, item.size, item.name);
+        while (received < item.size) {
+          if (!running) throw const FormatException('Receiver stopped.');
+          final count = min(chunkSize, item.size - received);
+          final encrypted = await readFrame(reader, maximum: chunkSize + 16, exact: count + 16);
+          final plaintext = await open(key, index++, encrypted);
+          await output.writeFrom(plaintext);
+          received += count;
+          progress(received, item.size, item.name);
+        }
+        await output.flush();
+        await output.close();
+        output = null;
       }
       await reader.expectEnd();
-      await output.flush();
-      await output.close();
-      output = null;
-      if (await target.exists()) throw const FileSystemException('Destination already exists.');
-      await partial.rename(target.path);
-      partial = null;
-      // A history-write failure must not invalidate an already saved file.
-      try {
-        await onReceived?.call(ReceivedFile(name: original, path: target.path,
-          size: size, sender: session.prompt.deviceName, address: session.remote,
-          receivedAt: DateTime.now()));
-      } catch (_) {}
+      if (!running) throw const FormatException('Receiver stopped.');
+      // Publish files only after all encrypted frames and the end are verified.
+      for (final stage in staged) {
+        if (await stage.target.exists()) throw const FileSystemException('Destination already exists.');
+        await stage.partial.rename(stage.target.path);
+        try {
+          await onReceived?.call(ReceivedFile(name: stage.name, path: stage.target.path,
+            size: stage.size, sender: session.prompt.deviceName, address: session.remote,
+            receivedAt: DateTime.now()));
+        } catch (_) {}
+      }
       final ack = await seal(ackKey, 0, utf8.encode('saved'));
       request.response.statusCode = 200;
       request.response.add(frameLength(ack.length));
       request.response.add(ack);
       await request.response.close();
-      onMessage('Saved: ${target.path}. Ready for another secure connection.');
+      onMessage('Transfer complete.');
     } catch (error) {
       onMessage('Receive failed: ${explain(error)}');
       try {
@@ -536,7 +613,9 @@ class Receiver {
       } catch (_) {}
     } finally {
       try { await output?.close(); } catch (_) {}
-      try { if (partial != null && await partial.exists()) await partial.delete(); } catch (_) {}
+      for (final stage in staged) {
+        try { if (await stage.partial.exists()) await stage.partial.delete(); } catch (_) {}
+      }
       await reader.cancel();
       if (identical(_pending, session)) _removePending();
       _busy = false;
