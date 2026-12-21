@@ -15,6 +15,14 @@ for folder in ("lib", "test"):
     shutil.copytree(root / folder, app / folder)
 shutil.copyfile(root / "pubspec.yaml", app / "pubspec.yaml")
 if platform == "android":
+    gradle = app / "android/app/build.gradle.kts"
+    if not gradle.exists():
+        raise RuntimeError("Expected Flutter Kotlin Gradle template")
+    source = gradle.read_text(encoding="utf-8")
+    if source.count("android {") != 1:
+        raise RuntimeError("Unexpected Flutter Gradle template")
+    source = source.replace("android {", "android {\n    packaging {\n        jniLibs { useLegacyPackaging = true }\n    }", 1)
+    gradle.write_text(source, encoding="utf-8")
     manifest = app / "android/app/src/main/AndroidManifest.xml"
     content = manifest.read_text(encoding="utf-8")
     content = content.replace("<application", '<uses-permission android:name="android.permission.INTERNET" />\n    <application android:usesCleartextTraffic="true"', 1)
