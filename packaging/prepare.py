@@ -3,6 +3,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+from brand_icons import install_brand_icons
 
 platform = sys.argv[1]
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -14,6 +15,7 @@ for folder in ("lib", "test"):
     shutil.rmtree(app / folder, ignore_errors=True)
     shutil.copytree(root / folder, app / folder)
 shutil.copyfile(root / "pubspec.yaml", app / "pubspec.yaml")
+install_brand_icons(app, platform)
 if platform == "android":
     gradle = app / "android/app/build.gradle.kts"
     if not gradle.exists():
